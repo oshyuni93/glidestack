@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "job_id": "job-adp-t03",
+  "disk_id": "dsk-01",
+  "stage": "test",
+  "generation": 1,
+  "ruleset": "linux-rocky9-v1",
+  "os_family": "Linux",
+  "os_version": "Rocky Linux 9.4",
+  "architecture": "x86_64",
+  "firmware": "uefi",
+  "partition_style": "GPT",
+  "disk_bus": "virtio",
+  "nic_model": "virtio",
+  "source_sha256": "1c8fd683725eb29fb2f5a019e46fffd41287c375e820d7fccc40166b342d1aeb",
+  "output_sha256": "1c8fd683725eb29fb2f5a019e46fffd41287c375e820d7fccc40166b342d1aeb",
+  "source_immutable_verified": true,
+  "work_image_path": "/home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-adp-t03/dsk-01/test/work-g000001.raw",
+  "sandbox_isolated": true,
+  "changes": [
+    {
+      "rule": "readonly_os_inspection",
+      "result": "verified",
+      "detail": "Offline Linux inventory/ruleset inspection matched 'linux-rocky9-v1'."
+    },
+    {
+      "rule": "fstab_uuid_check",
+      "result": "verified",
+      "detail": "Verified root and /boot mount entries use persistent UUID/PARTUUID instead of volatile /dev/sdX names."
+    },
+    {
+      "rule": "initramfs",
+      "result": "verified",
+      "detail": "Required target bus modules (virtio_blk, virtio_scsi, virtio_pci, virtio_net) validated via 'dracut --force'."
+    },
+    {
+      "rule": "grub_bootloader",
+      "result": "verified",
+      "detail": "UEFI (GPT) EFI System Partition loader and GRUB2 kernel args verified without destructive grub-install."
+    },
+    {
+      "rule": "network_interface_policy",
+      "result": "verified",
+      "detail": "Target NIC model 'virtio' mapped; MAC-dependent persistent rules checked for isolated VLAN safety."
+    }
+  ],
+  "warnings": [],
+  "commands_planned": [
+    "virt-inspector --format raw -a /home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-adp-t03/dsk-01/test/work-g000001.raw",
+    "virt-customize --format raw -a /home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-adp-t03/dsk-01/test/work-g000001.raw --run-command 'dracut --force'"
+  ],
+  "boot_validation": "pending",
+  "generated_at": "2026-12-06T13:26:15.617457+00:00"
+}

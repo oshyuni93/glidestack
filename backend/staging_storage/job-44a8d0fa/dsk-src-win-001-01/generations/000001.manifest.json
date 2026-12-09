@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "job_id": "job-44a8d0fa",
+  "disk_id": "dsk-src-win-001-01",
+  "generation": 1,
+  "snapshot_id": "snp-773462439d",
+  "epoch": 1,
+  "block_size": 4194304,
+  "logical_size": 16777216,
+  "sha256": "93fac4e8bcce1927a681dfa5a6ebb0c45700e57f704ed79b76a5198bab8ad114",
+  "immutable": true,
+  "file_path": "/home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-44a8d0fa/dsk-src-win-001-01/generations/000001.raw",
+  "published_at": "2026-12-08T10:39:02.531053+00:00"
+}

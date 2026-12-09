@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "job_id": "job-4cee75ef",
+  "disk_id": "dsk-src-win-001-02",
+  "stage": "test",
+  "generation": 1,
+  "ruleset": "windows-ws2025-v1",
+  "os_family": "Windows",
+  "os_version": "Microsoft Windows Server 2025 Datacenter (Build 26100)",
+  "architecture": "x86_64",
+  "firmware": "uefi",
+  "partition_style": "GPT",
+  "disk_bus": "virtio",
+  "nic_model": "virtio",
+  "source_sha256": "70e9688d978815bcd5e6dd8a88811714a0e4d0d36e5617b5b73d025083f38851",
+  "output_sha256": "70e9688d978815bcd5e6dd8a88811714a0e4d0d36e5617b5b73d025083f38851",
+  "source_immutable_verified": true,
+  "work_image_path": "/home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-4cee75ef/dsk-src-win-001-02/test/work-g000001.raw",
+  "sandbox_isolated": true,
+  "changes": [
+    {
+      "rule": "data_disk_passthrough",
+      "target": "dsk-src-win-001-02",
+      "result": "verified",
+      "detail": "Non-boot data disk preserved without bootloader/driver mutation."
+    }
+  ],
+  "warnings": [],
+  "commands_planned": [],
+  "boot_validation": "pending",
+  "generated_at": "2026-12-08T10:41:01.266673+00:00"
+}

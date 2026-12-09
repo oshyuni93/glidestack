@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "job_id": "job-8caaf767",
+  "disk_id": "dsk-src-11a43bc8-01",
+  "stage": "test",
+  "generation": 1,
+  "ruleset": "linux-legacy-sata-v1",
+  "os_family": "Linux",
+  "os_version": "Ubuntu 20.04.1 LTS",
+  "architecture": "x86_64",
+  "firmware": "uefi",
+  "partition_style": "GPT",
+  "disk_bus": "virtio",
+  "nic_model": "virtio",
+  "source_sha256": "626c060842c716ce976085d56523469d48e1f096bcb5408dd77c1437ba570e8b",
+  "output_sha256": "626c060842c716ce976085d56523469d48e1f096bcb5408dd77c1437ba570e8b",
+  "source_immutable_verified": true,
+  "work_image_path": "/home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-8caaf767/dsk-src-11a43bc8-01/test/work-g000001.raw",
+  "sandbox_isolated": true,
+  "changes": [
+    {
+      "rule": "readonly_os_inspection",
+      "result": "verified",
+      "detail": "Offline Linux inventory/ruleset inspection matched 'linux-legacy-sata-v1'."
+    },
+    {
+      "rule": "fstab_uuid_check",
+      "result": "verified",
+      "detail": "Verified root and /boot mount entries use persistent UUID/PARTUUID instead of volatile /dev/sdX names."
+    },
+    {
+      "rule": "initramfs",
+      "result": "verified",
+      "detail": "Required target bus modules (virtio_blk, virtio_scsi, virtio_pci, virtio_net) validated via 'update-initramfs -u / dracut'."
+    },
+    {
+      "rule": "grub_bootloader",
+      "result": "verified",
+      "detail": "UEFI (GPT) EFI System Partition loader and GRUB2 kernel args verified without destructive grub-install."
+    },
+    {
+      "rule": "network_interface_policy",
+      "result": "verified",
+      "detail": "Target NIC model 'virtio' mapped; MAC-dependent persistent rules checked for isolated VLAN safety."
+    }
+  ],
+  "warnings": [
+    "EOL 레거시 OS: SATA 버스 우선 검증 및 격리망 보안 통제 필수",
+    "Legacy Linux ruleset 'linux-legacy-sata-v1' recommends SATA bus before VirtIO; verify initramfs VirtIO modules in isolated boot."
+  ],
+  "commands_planned": [
+    "virt-inspector --format raw -a /home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-8caaf767/dsk-src-11a43bc8-01/test/work-g000001.raw",
+    "virt-customize --format raw -a /home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-8caaf767/dsk-src-11a43bc8-01/test/work-g000001.raw --run-command 'update-initramfs -u / dracut'"
+  ],
+  "boot_validation": "pending",
+  "generated_at": "2026-12-04T14:54:49.360761+00:00"
+}

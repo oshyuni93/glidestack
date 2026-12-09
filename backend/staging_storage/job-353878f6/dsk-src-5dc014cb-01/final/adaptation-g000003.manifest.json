@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "job_id": "job-353878f6",
+  "disk_id": "dsk-src-5dc014cb-01",
+  "stage": "final",
+  "generation": 3,
+  "ruleset": "linux-legacy-sata-v1",
+  "os_family": "Linux",
+  "os_version": "Ubuntu 16.04.6 LTS",
+  "architecture": "x86_64",
+  "firmware": "bios",
+  "partition_style": "MBR",
+  "disk_bus": "sata",
+  "nic_model": "virtio",
+  "source_sha256": "c4ddb85ba619ce9136e2e908a2ab80666e148b3d1a2ae240f67558eec7c0403e",
+  "output_sha256": "c4ddb85ba619ce9136e2e908a2ab80666e148b3d1a2ae240f67558eec7c0403e",
+  "source_immutable_verified": true,
+  "work_image_path": "/home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-353878f6/dsk-src-5dc014cb-01/final/work-g000003.raw",
+  "sandbox_isolated": true,
+  "changes": [
+    {
+      "rule": "readonly_os_inspection",
+      "result": "verified",
+      "detail": "Offline Linux inventory/ruleset inspection matched 'linux-legacy-sata-v1'."
+    },
+    {
+      "rule": "fstab_uuid_check",
+      "result": "verified",
+      "detail": "Verified root and /boot mount entries use persistent UUID/PARTUUID instead of volatile /dev/sdX names."
+    },
+    {
+      "rule": "initramfs",
+      "result": "verified",
+      "detail": "Compatible storage bus 'sata' selected; standard ahci/sd_mod modules verified."
+    },
+    {
+      "rule": "grub_bootloader",
+      "result": "verified",
+      "detail": "BIOS (MBR) MBR/GRUB boot sector and root device kernel parameters preserved."
+    },
+    {
+      "rule": "network_interface_policy",
+      "result": "verified",
+      "detail": "Target NIC model 'virtio' mapped; MAC-dependent persistent rules checked for isolated VLAN safety."
+    }
+  ],
+  "warnings": [
+    "EOL 레거시 OS: SATA 버스 우선 검증 및 격리망 보안 통제 필수",
+    "Source physical NIC 'enp2s0' detected; verify udev/netplan/ifcfg MAC binding in isolated validation VM."
+  ],
+  "commands_planned": [
+    "virt-inspector --format raw -a /home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-353878f6/dsk-src-5dc014cb-01/final/work-g000003.raw"
+  ],
+  "boot_validation": "pending",
+  "generated_at": "2026-12-04T15:19:43.903880+00:00"
+}

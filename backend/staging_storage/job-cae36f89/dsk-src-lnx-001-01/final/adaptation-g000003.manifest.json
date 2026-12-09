@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "job_id": "job-cae36f89",
+  "disk_id": "dsk-src-lnx-001-01",
+  "stage": "final",
+  "generation": 3,
+  "ruleset": "linux-ubuntu24-v1",
+  "os_family": "Linux",
+  "os_version": "Ubuntu 24.04.1 LTS (Noble Numbat)",
+  "architecture": "x86_64",
+  "firmware": "uefi",
+  "partition_style": "GPT",
+  "disk_bus": "virtio",
+  "nic_model": "virtio",
+  "source_sha256": "c73d8e8552d960ad3ef48ea0f22f19b908ea6780f5920e4f7b8bcefbebf973db",
+  "output_sha256": "c73d8e8552d960ad3ef48ea0f22f19b908ea6780f5920e4f7b8bcefbebf973db",
+  "source_immutable_verified": true,
+  "work_image_path": "/home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-cae36f89/dsk-src-lnx-001-01/final/work-g000003.raw",
+  "sandbox_isolated": true,
+  "changes": [
+    {
+      "rule": "readonly_os_inspection",
+      "result": "verified",
+      "detail": "Offline Linux inventory/ruleset inspection matched 'linux-ubuntu24-v1'."
+    },
+    {
+      "rule": "fstab_uuid_check",
+      "result": "verified",
+      "detail": "Verified root and /boot mount entries use persistent UUID/PARTUUID instead of volatile /dev/sdX names."
+    },
+    {
+      "rule": "initramfs",
+      "result": "verified",
+      "detail": "Required target bus modules (virtio_blk, virtio_scsi, virtio_pci, virtio_net) validated via 'update-initramfs -u'."
+    },
+    {
+      "rule": "grub_bootloader",
+      "result": "verified",
+      "detail": "UEFI (GPT) EFI System Partition loader and GRUB2 kernel args verified without destructive grub-install."
+    },
+    {
+      "rule": "network_interface_policy",
+      "result": "verified",
+      "detail": "Target NIC model 'virtio' mapped; MAC-dependent persistent rules checked for isolated VLAN safety."
+    }
+  ],
+  "warnings": [],
+  "commands_planned": [
+    "virt-inspector --format raw -a /home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-cae36f89/dsk-src-lnx-001-01/final/work-g000003.raw",
+    "virt-customize --format raw -a /home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-cae36f89/dsk-src-lnx-001-01/final/work-g000003.raw --run-command 'update-initramfs -u'"
+  ],
+  "boot_validation": "pending",
+  "generated_at": "2026-12-04T15:19:27.241937+00:00"
+}

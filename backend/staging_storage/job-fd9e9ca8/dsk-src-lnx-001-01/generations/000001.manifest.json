@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "job_id": "job-fd9e9ca8",
+  "disk_id": "dsk-src-lnx-001-01",
+  "generation": 1,
+  "snapshot_id": "snp-b62e871de9",
+  "epoch": 1,
+  "block_size": 4194304,
+  "logical_size": 16777216,
+  "sha256": "a7420b9f0d862d0a4db6218fe79554cfe9793de516349c219964f34da71980eb",
+  "immutable": true,
+  "file_path": "/home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-fd9e9ca8/dsk-src-lnx-001-01/generations/000001.raw",
+  "published_at": "2026-12-01T12:12:24.684070+00:00"
+}

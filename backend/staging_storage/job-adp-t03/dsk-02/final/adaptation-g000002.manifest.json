@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "job_id": "job-adp-t03",
+  "disk_id": "dsk-02",
+  "stage": "final",
+  "generation": 2,
+  "ruleset": "windows-ws2022-v1",
+  "os_family": "Windows",
+  "os_version": "Microsoft Windows Server 2022 Datacenter",
+  "architecture": "x86_64",
+  "firmware": "uefi",
+  "partition_style": "GPT",
+  "disk_bus": "virtio",
+  "nic_model": "virtio",
+  "source_sha256": "1c8fd683725eb29fb2f5a019e46fffd41287c375e820d7fccc40166b342d1aeb",
+  "output_sha256": "1c8fd683725eb29fb2f5a019e46fffd41287c375e820d7fccc40166b342d1aeb",
+  "source_immutable_verified": true,
+  "work_image_path": "/home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-adp-t03/dsk-02/final/work-g000002.raw",
+  "sandbox_isolated": true,
+  "changes": [
+    {
+      "rule": "windows_virtio_storage_driver",
+      "result": "verified",
+      "detail": "Signed Windows storage driver 'viostor' matched to target disk bus 'virtio' via Windows helper DISM profile."
+    },
+    {
+      "rule": "windows_virtio_nic_driver",
+      "result": "verified",
+      "detail": "Signed Windows NIC driver 'NetKVM' matched to target NIC model 'virtio'."
+    },
+    {
+      "rule": "offline_registry_boot_critical",
+      "result": "verified",
+      "detail": "Offline SYSTEM\\ControlSet001\\Services\\viostor Start=0 boot-critical activation queued for isolated boot validation."
+    },
+    {
+      "rule": "windows_bcd_uefi",
+      "result": "verified",
+      "detail": "UEFI (GPT) EFI System Partition BCD entry validated via Windows helper rule."
+    }
+  ],
+  "warnings": [
+    "Windows Cutover 점검: KMS/MAK 라이선스 재활성화, AD 도메인 연결 및 고정 IP 재바인딩을 격리 검증 단계에서 확인하세요."
+  ],
+  "commands_planned": [
+    "DISM /Image:W:\\ /Add-Driver /Driver:D:\\drivers\\approved\\viostor /Recurse",
+    "DISM /Image:W:\\ /Add-Driver /Driver:D:\\drivers\\approved\\NetKVM /Recurse",
+    "DISM /Image:W:\\ /Get-Drivers",
+    "bcdboot W:\\Windows /s S: /f UEFI"
+  ],
+  "boot_validation": "pending",
+  "generated_at": "2026-12-06T13:26:15.624091+00:00"
+}

@@ -1,0 +1,145 @@
+services:
+  p2v-postgres:
+    image: postgres:16-alpine
+    container_name: p2v-postgres
+    dns:
+      - ${DNS_PRIMARY:-8.8.8.8}
+      - ${DNS_SECONDARY:-8.8.4.4}
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-p2v_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-p2v_secret_password}
+      POSTGRES_DB: ${POSTGRES_DB:-p2v_migration}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-p2v_admin} -d ${POSTGRES_DB:-p2v_migration}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  p2v-redis:
+    image: redis:7-alpine
+    container_name: p2v-redis
+    dns:
+      - ${DNS_PRIMARY:-8.8.8.8}
+      - ${DNS_SECONDARY:-8.8.4.4}
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  p2v-api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: p2v-api
+    dns:
+      - ${DNS_PRIMARY:-8.8.8.8}
+      - ${DNS_SECONDARY:-8.8.4.4}
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-p2v_admin}:${POSTGRES_PASSWORD:-p2v_secret_password}@p2v-postgres:5432/${POSTGRES_DB:-p2v_migration}
+      REDIS_URL: redis://p2v-redis:6379/0
+      DNS_SERVERS: ${DNS_PRIMARY:-8.8.8.8},${DNS_SECONDARY:-8.8.4.4}
+      EXECUTION_MODE: ${EXECUTION_MODE:-simulation}
+      STAGING_STORAGE_PATH: /var/lib/p2v/staging
+      STAGING_BASE_URL: ${STAGING_BASE_URL:-http://p2v-api:8000/staging-images}
+      STAGING_DOWNLOAD_SECRET: ${STAGING_DOWNLOAD_SECRET:-p2v-staging-download-hmac-secret-v1}
+      QCOW2_COMPRESSION_ENABLED: ${QCOW2_COMPRESSION_ENABLED:-true}
+      STAGING_AUTO_CLEANUP_INTERMEDIATES: ${STAGING_AUTO_CLEANUP_INTERMEDIATES:-true}
+      WINDOWS_STAGING_SMB_SHARE: ${WINDOWS_STAGING_SMB_SHARE:-}
+      WINDOWS_STAGING_SMB_LOCAL_PATH: ${WINDOWS_STAGING_SMB_LOCAL_PATH:-}
+      WINDOWS_STAGING_SMB_USERNAME: ${WINDOWS_STAGING_SMB_USERNAME:-}
+      WINDOWS_STAGING_SMB_PASSWORD: ${WINDOWS_STAGING_SMB_PASSWORD:-}
+      CONTROL_PLANE_BASE_URL: ${CONTROL_PLANE_BASE_URL:-http://localhost:8000}
+      HARVESTER_API_URL: ${HARVESTER_API_URL:-https://harvester.infinitystack.internal:6443}
+      HARVESTER_API_TOKEN: ${HARVESTER_API_TOKEN:-}
+      HARVESTER_VERIFY_SSL: ${HARVESTER_VERIFY_SSL:-true}
+      HARVESTER_CA_CERT_PATH: ${HARVESTER_CA_CERT_PATH:-}
+      HARVESTER_NAMESPACE: ${HARVESTER_NAMESPACE:-default}
+      AGENT_MTLS_ENABLED: ${AGENT_MTLS_ENABLED:-false}
+      AGENT_STRICT_SCRIPT_ALLOWLIST: ${AGENT_STRICT_SCRIPT_ALLOWLIST:-false}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-p2v-infinitystack-control-plane-jwt-secret-key-2026}
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-p2v-credential-master-encryption-key-v1}
+      USE_CELERY_BROKER: "true"
+    ports:
+      - "8000:8000"
+    volumes:
+      - staging_storage:/var/lib/p2v/staging
+    depends_on:
+      p2v-postgres:
+        condition: service_healthy
+      p2v-redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  p2v-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: p2v-worker
+    dns:
+      - ${DNS_PRIMARY:-8.8.8.8}
+      - ${DNS_SECONDARY:-8.8.4.4}
+    command: ["celery", "-A", "app.worker.celery_app.celery_app", "worker", "--loglevel=info", "--concurrency=4"]
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-p2v_admin}:${POSTGRES_PASSWORD:-p2v_secret_password}@p2v-postgres:5432/${POSTGRES_DB:-p2v_migration}
+      REDIS_URL: redis://p2v-redis:6379/0
+      DNS_SERVERS: ${DNS_PRIMARY:-8.8.8.8},${DNS_SECONDARY:-8.8.4.4}
+      EXECUTION_MODE: ${EXECUTION_MODE:-simulation}
+      STAGING_STORAGE_PATH: /var/lib/p2v/staging
+      STAGING_BASE_URL: ${STAGING_BASE_URL:-http://p2v-api:8000/staging-images}
+      STAGING_DOWNLOAD_SECRET: ${STAGING_DOWNLOAD_SECRET:-p2v-staging-download-hmac-secret-v1}
+      QCOW2_COMPRESSION_ENABLED: ${QCOW2_COMPRESSION_ENABLED:-true}
+      STAGING_AUTO_CLEANUP_INTERMEDIATES: ${STAGING_AUTO_CLEANUP_INTERMEDIATES:-true}
+      WINDOWS_STAGING_SMB_SHARE: ${WINDOWS_STAGING_SMB_SHARE:-}
+      WINDOWS_STAGING_SMB_LOCAL_PATH: ${WINDOWS_STAGING_SMB_LOCAL_PATH:-}
+      WINDOWS_STAGING_SMB_USERNAME: ${WINDOWS_STAGING_SMB_USERNAME:-}
+      WINDOWS_STAGING_SMB_PASSWORD: ${WINDOWS_STAGING_SMB_PASSWORD:-}
+      CONTROL_PLANE_BASE_URL: ${CONTROL_PLANE_BASE_URL:-http://localhost:8000}
+      HARVESTER_API_URL: ${HARVESTER_API_URL:-https://harvester.infinitystack.internal:6443}
+      HARVESTER_API_TOKEN: ${HARVESTER_API_TOKEN:-}
+      HARVESTER_VERIFY_SSL: ${HARVESTER_VERIFY_SSL:-true}
+      HARVESTER_CA_CERT_PATH: ${HARVESTER_CA_CERT_PATH:-}
+      HARVESTER_NAMESPACE: ${HARVESTER_NAMESPACE:-default}
+      AGENT_MTLS_ENABLED: ${AGENT_MTLS_ENABLED:-false}
+      AGENT_STRICT_SCRIPT_ALLOWLIST: ${AGENT_STRICT_SCRIPT_ALLOWLIST:-false}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-p2v-infinitystack-control-plane-jwt-secret-key-2026}
+      CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:-p2v-credential-master-encryption-key-v1}
+      USE_CELERY_BROKER: "true"
+    volumes:
+      - staging_storage:/var/lib/p2v/staging
+    depends_on:
+      p2v-postgres:
+        condition: service_healthy
+      p2v-redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  p2v-frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: p2v-frontend
+    dns:
+      - ${DNS_PRIMARY:-8.8.8.8}
+      - ${DNS_SECONDARY:-8.8.4.4}
+    ports:
+      - "5173:80"
+    depends_on:
+      - p2v-api
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  staging_storage:
+

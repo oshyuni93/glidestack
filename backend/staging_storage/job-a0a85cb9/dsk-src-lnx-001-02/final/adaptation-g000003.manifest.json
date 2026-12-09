@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "job_id": "job-a0a85cb9",
+  "disk_id": "dsk-src-lnx-001-02",
+  "stage": "final",
+  "generation": 3,
+  "ruleset": "linux-ubuntu24-v1",
+  "os_family": "Linux",
+  "os_version": "Ubuntu 24.04.1 LTS (Noble Numbat)",
+  "architecture": "x86_64",
+  "firmware": "uefi",
+  "partition_style": "GPT",
+  "disk_bus": "virtio",
+  "nic_model": "virtio",
+  "source_sha256": "9a721f9463436f65bdc734cdaaf6cef3a8d1813c7b7643d50d34e14e09e3f132",
+  "output_sha256": "9a721f9463436f65bdc734cdaaf6cef3a8d1813c7b7643d50d34e14e09e3f132",
+  "source_immutable_verified": true,
+  "work_image_path": "/home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-a0a85cb9/dsk-src-lnx-001-02/final/work-g000003.raw",
+  "sandbox_isolated": true,
+  "changes": [
+    {
+      "rule": "data_disk_passthrough",
+      "target": "dsk-src-lnx-001-02",
+      "result": "verified",
+      "detail": "Non-boot data disk preserved without bootloader/driver mutation."
+    }
+  ],
+  "warnings": [],
+  "commands_planned": [],
+  "boot_validation": "pending",
+  "generated_at": "2026-12-04T23:37:38.512589+00:00"
+}

@@ -1,0 +1,231 @@
+syntax = "proto3";
+
+package p2v.agent.v1;
+
+option go_package = "glidestack/agent/pkg/protocol;protocol";
+
+// Phase 2 Source Agent Control & CBT Block Streaming gRPC Service (v1).
+// Works alongside p2v.replication.v1.ReplicationService (Phase 3 Data Plane).
+service AgentControlService {
+  rpc HealthCheck(HealthRequest) returns (HealthResponse);
+  rpc DiscoverHost(DiscoverRequest) returns (DiscoverResponse);
+  rpc ProbeCBT(ProbeCBTRequest) returns (ProbeCBTResponse);
+  rpc CreateSnapshot(CreateSnapshotRequest) returns (CreateSnapshotResponse);
+  rpc GetChangedBlocks(ChangedBlocksRequest) returns (ChangedBlocksResponse);
+  rpc StreamBlocks(StreamBlocksRequest) returns (stream BlockChunk);
+  rpc VerifySnapshot(VerifySnapshotRequest) returns (VerifySnapshotResponse);
+  rpc DeleteSnapshot(DeleteSnapshotRequest) returns (OperationResponse);
+  rpc QuiesceHost(QuiesceRequest) returns (OperationResponse);
+  rpc FenceHost(FenceRequest) returns (OperationResponse);
+  rpc ExecuteScript(ExecuteScriptRequest) returns (ExecuteScriptResponse);
+  rpc ControlAgent(ControlAgentRequest) returns (ControlAgentResponse);
+}
+
+message HealthRequest {
+  string requester_id = 1;
+}
+
+message HealthResponse {
+  string agent_id = 1;
+  string agent_version = 2;
+  string os_type = 3;
+  string architecture = 4;
+  string hostname = 5;
+  string active_cbt_backend = 6;
+  string cbt_status = 7;
+  double cpu_percent = 8;
+  uint64 memory_used_bytes = 9;
+  int64 uptime_seconds = 10;
+  bool simulate_mode = 11;
+}
+
+message DiscoverRequest {
+  bool include_external_disks = 1;
+}
+
+message DiskSummary {
+  string device = 1;
+  string serial = 2;
+  uint64 size_bytes = 3;
+  bool is_internal = 4;
+  bool is_boot_disk = 5;
+  string storage_layout = 6;
+  string cbt_backend = 7;
+  string current_generation_id = 8;
+}
+
+message DiscoverResponse {
+  string hostname = 1;
+  string os_type = 2;
+  string os_version = 3;
+  string kernel = 4;
+  string architecture = 5;
+  string firmware_type = 6;
+  uint32 cpu_cores = 7;
+  uint64 memory_bytes = 8;
+  repeated DiskSummary disks = 9;
+  ProbeCBTResponse cbt_probe = 10;
+}
+
+message CBTBackendCandidate {
+  string backend = 1; // dm-era | lvm_thin_delta | blksnap | windows_cbt_filter | vss_block_hash_diff | none
+  int32 priority = 2;
+  bool available = 3;
+  bool active = 4;
+  string version = 5;
+  string detail = 6;
+}
+
+message ProbeCBTRequest {
+  string preferred_backend = 1; // auto | dm-era | lvm_thin_delta | blksnap | windows_cbt_filter | vss_block_hash_diff
+}
+
+message ProbeCBTResponse {
+  bool cbt_capable = 1;
+  string active_backend = 2;
+  string cbt_status = 3; // ACTIVE | STANDBY | CONTINUITY_LOST | UNSUPPORTED
+  string mechanism_label = 4;
+  repeated CBTBackendCandidate candidates = 5;
+  repeated DiskSummary tracked_disks = 6;
+}
+
+message CreateSnapshotRequest {
+  string job_id = 1;
+  string disk_id = 2;
+  string device_path = 3;
+  string mechanism = 4;
+  bool fs_freeze = 5;
+  string app_quiesce_command = 6;
+  uint64 cow_size_bytes = 7;
+}
+
+message CreateSnapshotResponse {
+  string snapshot_ref = 1;
+  string mechanism = 2;
+  string consistency_level = 3;
+  string consistency_evidence = 4;
+  string generation_id = 5;
+  uint64 cow_allocated_bytes = 6;
+  uint64 cow_used_bytes = 7;
+  double cow_usage_percent = 8;
+  string checksum = 9;
+}
+
+message ChangedBlocksRequest {
+  string disk_id = 1;
+  string device_path = 2;
+  string baseline_generation_id = 3;
+  string target_generation_id = 4;
+  string cbt_backend = 5;
+  uint32 block_size_bytes = 6;
+}
+
+message BlockExtent {
+  uint64 offset = 1;
+  uint64 length = 2;
+  string checksum = 3;
+}
+
+message ChangedBlocksResponse {
+  string cbt_backend = 1;
+  string baseline_generation_id = 2;
+  string target_generation_id = 3;
+  bool continuity_valid = 4;
+  uint64 changed_bytes = 5;
+  repeated BlockExtent extents = 6;
+  string combined_checksum = 7;
+  double throughput_mbps = 8;
+}
+
+message StreamBlocksRequest {
+  string session_id = 1;
+  string job_id = 2;
+  string disk_id = 3;
+  string snapshot_ref = 4;
+  string generation_id = 5;
+  uint32 block_size_bytes = 6;
+  bool compress_gzip = 7;
+  repeated BlockExtent extents = 8; // Empty means full initial stream
+}
+
+message BlockChunk {
+  string session_id = 1;
+  string disk_id = 2;
+  uint64 offset = 3;
+  uint64 length = 4;
+  bytes data = 5;
+  bool compressed = 6;
+  string checksum = 7;
+  string generation_id = 8;
+  bool is_final = 9;
+}
+
+message VerifySnapshotRequest {
+  string snapshot_ref = 1;
+}
+
+message VerifySnapshotResponse {
+  bool valid = 1;
+  string status = 2;
+  double cow_usage_percent = 3;
+  string message = 4;
+}
+
+message DeleteSnapshotRequest {
+  string snapshot_ref = 1;
+  bool replication_verified = 2;
+}
+
+message QuiesceRequest {
+  string job_id = 1;
+  string command = 2;
+}
+
+message FenceRequest {
+  string job_id = 1;
+  string action = 2; // ISOLATE_NIC | SHUTDOWN
+}
+
+message OperationResponse {
+  bool accepted = 1;
+  string status = 2;
+  string message = 3;
+}
+
+message ExecuteScriptRequest {
+  string execution_id = 1;
+  string script_key = 2;
+  string interpreter = 3; // bash | sh | powershell
+  string content = 4;
+  uint32 timeout_seconds = 5;
+}
+
+message ExecuteScriptResponse {
+  string execution_id = 1;
+  string status = 2; // SUCCEEDED | FAILED | TIMEOUT
+  int32 exit_code = 3;
+  string stdout = 4;
+  string stderr = 5;
+  int64 duration_ms = 6;
+  bool simulated = 7;
+}
+
+message ControlAgentRequest {
+  string action = 1; // update_config | reload | restart | self_upgrade
+  string preferred_cbt_backend = 2;
+  uint32 heartbeat_interval_seconds = 3;
+  string log_level = 4;
+  string binary_url = 5;
+  string expected_sha256 = 6;
+}
+
+message ControlAgentResponse {
+  bool accepted = 1;
+  string action = 2;
+  string status = 3;
+  string message = 4;
+  string active_cbt_backend = 5;
+  string cbt_status = 6;
+  uint32 heartbeat_interval_seconds = 7;
+  string agent_version = 8;
+}

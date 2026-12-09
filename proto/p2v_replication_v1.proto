@@ -1,0 +1,134 @@
+syntax = "proto3";
+
+package p2v.replication.v1;
+
+service ReplicationService {
+  rpc StartReplication(StartRequest)
+      returns (StartResponse);
+
+  rpc StreamBlocks(stream BlockFrame)
+      returns (stream BlockAck);
+
+  rpc GetStatus(StatusRequest)
+      returns (StatusResponse);
+
+  rpc Pause(PauseRequest)
+      returns (OperationResponse);
+
+  rpc Resume(ResumeRequest)
+      returns (OperationResponse);
+
+  rpc Cancel(CancelRequest)
+      returns (OperationResponse);
+
+  rpc GetCheckpoint(CheckpointRequest)
+      returns (CheckpointResponse);
+
+  rpc Verify(VerifyRequest)
+      returns (VerifyResponse);
+}
+
+message StartRequest {
+  string job_id = 1;
+  string source_disk_id = 2;
+  string snapshot_id = 3;
+  string destination_id = 4;
+  uint64 disk_size_bytes = 5;
+  uint32 block_size_bytes = 6;
+  string generation_id = 7;
+  uint64 generation = 8;
+  uint64 epoch = 9;
+  string session_id = 10;
+}
+
+message StartResponse {
+  string session_id = 1;
+  string engine_version = 2;
+  uint64 epoch = 3;
+}
+
+message BlockFrame {
+  string session_id = 1;
+  string disk_id = 2;
+  uint64 offset = 3;
+  bytes data = 4;
+  string checksum = 5;
+  string generation_id = 6;
+  uint64 epoch = 7;
+  bool is_zero_block = 8;
+}
+
+message BlockAck {
+  string session_id = 1;
+  uint64 offset = 2;
+  uint64 length = 3;
+  bool committed = 4;
+  string checkpoint_id = 5;
+  uint64 epoch = 6;
+}
+
+message StatusRequest {
+  string session_id = 1;
+  string job_id = 2;
+  string disk_id = 3;
+  uint64 generation = 4;
+  uint64 epoch = 5;
+}
+
+message StatusResponse {
+  string state = 1;
+  uint64 total_bytes = 2;
+  uint64 completed_bytes = 3;
+  string checkpoint_id = 4;
+  string error_code = 5;
+  uint64 verified_bytes = 6;
+}
+
+message PauseRequest {
+  string session_id = 1;
+  uint64 epoch = 2;
+}
+
+message ResumeRequest {
+  string session_id = 1;
+  uint64 epoch = 2;
+}
+
+message CancelRequest {
+  string session_id = 1;
+  uint64 epoch = 2;
+}
+
+message CheckpointRequest {
+  string session_id = 1;
+  uint64 epoch = 2;
+}
+
+message CheckpointResponse {
+  string checkpoint_id = 1;
+  string generation_id = 2;
+  uint64 completed_bytes = 3;
+  string checksum = 4;
+  string map_ref = 5;
+  string sha256 = 6;
+  uint32 schema_version = 7;
+  uint64 epoch = 8;
+}
+
+message VerifyRequest {
+  string session_id = 1;
+  uint64 epoch = 2;
+}
+
+message VerifyResponse {
+  bool verified = 1;
+  string checksum_algorithm = 2;
+  string checksum = 3;
+  string message = 4;
+}
+
+message OperationResponse {
+  bool accepted = 1;
+  string message = 2;
+}
+

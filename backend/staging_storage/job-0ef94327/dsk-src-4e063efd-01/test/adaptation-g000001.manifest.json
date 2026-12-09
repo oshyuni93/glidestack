@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "job_id": "job-0ef94327",
+  "disk_id": "dsk-src-4e063efd-01",
+  "stage": "test",
+  "generation": 1,
+  "ruleset": "linux-legacy-sata-v1",
+  "os_family": "Linux",
+  "os_version": "Ubuntu 16.04.6 LTS",
+  "architecture": "x86_64",
+  "firmware": "bios",
+  "partition_style": "MBR",
+  "disk_bus": "sata",
+  "nic_model": "virtio",
+  "source_sha256": "cee0304a18e3ee937908dbc01780c26e13d8eaccd4ee1bb74aa2c1da04fad290",
+  "output_sha256": "cee0304a18e3ee937908dbc01780c26e13d8eaccd4ee1bb74aa2c1da04fad290",
+  "source_immutable_verified": true,
+  "work_image_path": "/home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-0ef94327/dsk-src-4e063efd-01/test/work-g000001.raw",
+  "sandbox_isolated": true,
+  "changes": [
+    {
+      "rule": "readonly_os_inspection",
+      "result": "verified",
+      "detail": "Offline Linux inventory/ruleset inspection matched 'linux-legacy-sata-v1'."
+    },
+    {
+      "rule": "fstab_uuid_check",
+      "result": "verified",
+      "detail": "Verified root and /boot mount entries use persistent UUID/PARTUUID instead of volatile /dev/sdX names."
+    },
+    {
+      "rule": "initramfs",
+      "result": "verified",
+      "detail": "Compatible storage bus 'sata' selected; standard ahci/sd_mod modules verified."
+    },
+    {
+      "rule": "grub_bootloader",
+      "result": "verified",
+      "detail": "BIOS (MBR) MBR/GRUB boot sector and root device kernel parameters preserved."
+    },
+    {
+      "rule": "network_interface_policy",
+      "result": "verified",
+      "detail": "Target NIC model 'virtio' mapped; MAC-dependent persistent rules checked for isolated VLAN safety."
+    }
+  ],
+  "warnings": [
+    "EOL 레거시 OS: SATA 버스 우선 검증 및 격리망 보안 통제 필수",
+    "Source physical NIC 'enp2s0' detected; verify udev/netplan/ifcfg MAC binding in isolated validation VM."
+  ],
+  "commands_planned": [
+    "virt-inspector --format raw -a /home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-0ef94327/dsk-src-4e063efd-01/test/work-g000001.raw"
+  ],
+  "boot_validation": "pending",
+  "generated_at": "2026-12-04T14:54:47.598415+00:00"
+}
