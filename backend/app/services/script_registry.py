@@ -86,7 +86,13 @@ foreach ($d in @(Get-Disk | Sort-Object Number)) {
     $vol = $null
     if ($p.DriveLetter) { $vol = Get-Volume -DriveLetter $p.DriveLetter }
     if ($vol -and $vol.Size -gt 0) {
-      $diskUsedBytes += [Math]::Max([int64]0, [int64]($vol.Size - $vol.SizeRemaining))
+      $volUsed = [Math]::Max([int64]0, [int64]($vol.Size - $vol.SizeRemaining))
+      $p2vTempDir = "$($p.DriveLetter):\P2VTemp"
+      if (Test-Path $p2vTempDir) {
+        $p2vTempBytes = [int64]((Get-ChildItem -Path $p2vTempDir -Filter '*.vhdx' -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
+        $volUsed = [Math]::Max([int64]0, [int64]($volUsed - $p2vTempBytes))
+      }
+      $diskUsedBytes += $volUsed
       $hasVolUsage = $true
     }
     $gpt = [string]$p.GptType
@@ -327,21 +333,40 @@ Get-Process -Name 'disk2vhd64','disk2vhd' -ErrorAction SilentlyContinue | Stop-P
 New-Item -Path 'HKCU:\Software\Sysinternals\Disk2vhd' -Force | Out-Null
 New-ItemProperty -Path 'HKCU:\Software\Sysinternals\Disk2vhd' -Name 'EulaAccepted' -Value 1 -PropertyType DWord -Force | Out-Null
 
+function Write-P2VStageStatus([hashtable]$obj) {
+  if ($env:P2V_CAPTURE_STATUS_FILE) {
+    try {
+      $tmp = "$($env:P2V_CAPTURE_STATUS_FILE).tmp"
+      ($obj | ConvertTo-Json -Depth 4 -Compress) | Set-Content -Path $tmp -Encoding UTF8
+      Move-Item -Path $tmp -Destination $env:P2V_CAPTURE_STATUS_FILE -Force
+    } catch {}
+  }
+}
+
 $targetPath = '{remote_target}'
 $targetDir = '{temp_dir}'
 $targetFileName = [IO.Path]::GetFileName($targetPath)
+
+$diskUsedEst = [int64]0
+if ('{disk_number}' -match '^\d+$') {
+  foreach ($p in @(Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter })) {
+    $v = Get-Volume -DriveLetter $p.DriveLetter -ErrorAction SilentlyContinue
+    if ($v -and $v.Size -gt 0) {
+      $vu = [Math]::Max([int64]0, [int64]($v.Size - $v.SizeRemaining))
+      $ptd = "$($p.DriveLetter):\P2VTemp"
+      if (Test-Path $ptd) {
+        $ptb = [int64]((Get-ChildItem -Path $ptd -Filter '*.vhdx' -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
+        $vu = [Math]::Max([int64]0, [int64]($vu - $ptb))
+      }
+      $diskUsedEst += $vu
+    }
+  }
+}
 
 # If capturing to a local temp path (not UNC SMB), auto-select a fixed NTFS drive with more free space when C: is tight
 if ($targetPath -notmatch '^\\\\') {
   $origDrive = $targetPath.Substring(0, 1).ToUpper()
   $fixedVols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystem -eq 'NTFS' })
-  $diskUsedEst = 0
-  if ('{disk_number}' -match '^\d+$') {
-    foreach ($p in @(Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter })) {
-      $v = Get-Volume -DriveLetter $p.DriveLetter -ErrorAction SilentlyContinue
-      if ($v -and $v.Size -gt 0) { $diskUsedEst += [Math]::Max([int64]0, [int64]($v.Size - $v.SizeRemaining)) }
-    }
-  }
   $origVol = $fixedVols | Where-Object { $_.DriveLetter.ToString().ToUpper() -eq $origDrive } | Select-Object -First 1
   $origFree = if ($origVol) { [int64]$origVol.SizeRemaining } else { 0 }
   $needBytes = [Math]::Max([int64]21474836480, [int64]($diskUsedEst * 1.15))
@@ -362,6 +387,8 @@ $altDisk0 = "${stemPath}-0.vhdx"
 Get-ChildItem -Path $targetDir -Filter "${stemName}*.vhdx" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 Remove-Item -Path $targetPath -Force -ErrorAction SilentlyContinue
 
+Write-P2VStageStatus @{ state = 'capturing_vhdx'; target_dir = $targetDir; target_path = $targetPath; stem_name = $stemName; bytes_written = [int64]0; estimated_bytes = $diskUsedEst }
+
 $volTokens = @('{volumes_arg}' -split '\s+' | Where-Object { $_ -and $_.Trim().Length -gt 0 })
 if ($volTokens.Count -eq 0) { $volTokens = @('*') }
 
@@ -375,7 +402,7 @@ function Find-Disk2vhdOutput([string]$dirPath, [string]$exactPath, [string]$pref
   return $null
 }
 
-function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$outDir, [string]$prefix, [int]$stallTimeoutSec) {
+function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$outDir, [string]$prefix, [int]$stallTimeoutSec, [int]$growthStallTimeoutSec = 900) {
   Get-ChildItem -Path $outDir -Filter "${prefix}*.vhdx" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
   Remove-Item -Path $outFile -Force -ErrorAction SilentlyContinue
   $argList = @('-accepteula') + $tokens + @($outFile)
@@ -383,16 +410,36 @@ function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$ou
   $null = $proc.Handle
   $waited = 0
   $created = $false
+  $lastSize = [int64]0
+  $noGrowthSec = 0
   while (-not $proc.HasExited) {
     Start-Sleep -Seconds 5
     $waited += 5
     $found = Find-Disk2vhdOutput $outDir $outFile $prefix
-    if ($found) { $created = $true }
+    if ($found) {
+      $created = $true
+      $curSize = [int64]$found.Length
+      if ($curSize -gt $lastSize) {
+        $lastSize = $curSize
+        $noGrowthSec = 0
+      } else {
+        $noGrowthSec += 5
+      }
+      if (($waited % 15) -eq 0) {
+        Write-P2VStageStatus @{ state = 'capturing_vhdx'; target_dir = $outDir; target_path = $outFile; stem_name = $prefix; bytes_written = $lastSize; estimated_bytes = $diskUsedEst }
+      }
+      if ($noGrowthSec -ge $growthStallTimeoutSec) {
+        $winTitle = ''
+        try { $proc.Refresh(); $winTitle = [string]$proc.MainWindowTitle } catch {}
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        return [PSCustomObject]@{ ok = $false; stalled = $true; stalled_after_create = $true; last_size = $lastSize; exit_code = -998; win_title = $winTitle; args = ($argList -join ' ') }
+      }
+    }
     if (-not $created -and $waited -ge $stallTimeoutSec) {
       $winTitle = ''
       try { $proc.Refresh(); $winTitle = [string]$proc.MainWindowTitle } catch {}
       Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-      return [PSCustomObject]@{ ok = $false; stalled = $true; exit_code = -999; win_title = $winTitle; args = ($argList -join ' ') }
+      return [PSCustomObject]@{ ok = $false; stalled = $true; stalled_after_create = $false; last_size = [int64]0; exit_code = -999; win_title = $winTitle; args = ($argList -join ' ') }
     }
   }
   $proc.WaitForExit()
@@ -402,9 +449,9 @@ function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$ou
     if ($foundFinal.FullName -ine $outFile) {
       Move-Item -Path $foundFinal.FullName -Destination $outFile -Force
     }
-    return [PSCustomObject]@{ ok = $true; stalled = $false; exit_code = 0; win_title = ''; args = ($argList -join ' ') }
+    return [PSCustomObject]@{ ok = $true; stalled = $false; stalled_after_create = $false; last_size = [int64]$foundFinal.Length; exit_code = 0; win_title = ''; args = ($argList -join ' ') }
   }
-  return [PSCustomObject]@{ ok = $false; stalled = $false; exit_code = $code; win_title = ''; args = ($argList -join ' ') }
+  return [PSCustomObject]@{ ok = $false; stalled = $false; stalled_after_create = $false; last_size = $lastSize; exit_code = $code; win_title = ''; args = ($argList -join ' ') }
 }
 
 $tempMounts = @()
@@ -442,11 +489,34 @@ try {
     $volTokens = & $mountBootParts $volTokens
   }
 
-  $res = Invoke-Disk2vhdAttempt $volTokens $targetPath $targetDir $stemName 180
+  # Proactively skip hidden OEM/WinRE Recovery partitions on Windows 10/11 disks by switching '*' to
+  # explicit lettered volumes + temporarily mounted EFI/System Reserved upfront (avoids Disk2vhd stalling on Recovery).
+  $usedExplicitUpfront = $false
+  if (($volTokens -contains '*') -and ('{disk_number}' -match '^\d+$')) {
+    $recGuid = '{de94bba4-06d1-4d40-a16a-bfd50179d6ac}'
+    $hasRecovery = @(
+      Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue |
+      Where-Object { ($_.Type -match 'Recovery') -or ($_.GptType -and $_.GptType.ToLower() -eq $recGuid) }
+    ).Count -gt 0
+    if ($hasRecovery) {
+      $explicitUpfront = @(
+        Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue |
+        Where-Object { $_.DriveLetter -and [int][char]$_.DriveLetter -ne 0 } |
+        ForEach-Object { "$($_.DriveLetter):" } |
+        Select-Object -Unique
+      )
+      if ($explicitUpfront.Count -gt 0) {
+        $volTokens = & $mountBootParts $explicitUpfront
+        $usedExplicitUpfront = $true
+      }
+    }
+  }
+
+  $res = Invoke-Disk2vhdAttempt $volTokens $targetPath $targetDir $stemName 180 900
 
   # Automatic fallback: if '*' stalled/failed (common on Windows 10/11 disks with OEM/WinRE Recovery partitions),
   # retry using explicit lettered volumes + temporarily mounted EFI/System Reserved (skipping Recovery partitions).
-  if (-not $res.ok -and ($volTokens -contains '*') -and ('{disk_number}' -match '^\d+$')) {
+  if (-not $res.ok -and (-not $usedExplicitUpfront) -and ($volTokens -contains '*') -and ('{disk_number}' -match '^\d+$')) {
     $explicitLetters = @(
       Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue |
       Where-Object { $_.DriveLetter -and [int][char]$_.DriveLetter -ne 0 } |
@@ -455,7 +525,7 @@ try {
     )
     if ($explicitLetters.Count -gt 0) {
       $fallbackTokens = & $mountBootParts $explicitLetters
-      $res = Invoke-Disk2vhdAttempt $fallbackTokens $targetPath $targetDir $stemName 180
+      $res = Invoke-Disk2vhdAttempt $fallbackTokens $targetPath $targetDir $stemName 180 900
     }
   }
 
@@ -470,6 +540,9 @@ try {
     } catch {}
     $dirFiles = (@(Get-ChildItem -Path $targetDir -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name)($($_.Length)B)" }) -join ', ')
     $titleNote = if ($res.win_title) { " | Window='$($res.win_title)'" } else { '' }
+    if ($res.stalled -and $res.stalled_after_create) {
+      throw "Disk2vhd stalled with no file growth for 900s at $($res.last_size)B on '$targetPath' (args=$($res.args) | Drives=[$volDiag] | TempFiles=[$dirFiles]$titleNote$vssEvts)"
+    }
     if ($res.stalled) {
       throw "Disk2vhd stalled for 180s without creating '$targetPath' (args=$($res.args) | Drives=[$volDiag] | TempFiles=[$dirFiles]$titleNote$vssEvts)"
     }
@@ -482,6 +555,7 @@ try {
 }
 if (-not (Test-Path $targetPath)) { throw "Disk2vhd completed but output file '$targetPath' was not found" }
 $item = Get-Item -Path $targetPath
+Write-P2VStageStatus @{ state = 'hashing_remote_vhdx'; target_dir = $targetDir; target_path = $targetPath; stem_name = $stemName; bytes_written = [int64]$item.Length; estimated_bytes = [int64]$item.Length }
 $hash = (Get-FileHash -Path $targetPath -Algorithm SHA256).Hash.ToLower()
 [PSCustomObject]@{
   remote_path = $item.FullName

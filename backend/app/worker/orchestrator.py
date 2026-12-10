@@ -339,7 +339,15 @@ def _format_step_progress_message(
     if sub_stage == "preparing_disk2vhd":
         return f"{prefix} Windows Disk2vhd 자동 배치 확인 중..."
     if sub_stage == "capturing_vhdx":
-        return f"{prefix} Windows Disk2vhd VHDX 캡처 및 원격 SHA-256 계산 중..."
+        if transferred_bytes > 1024 and total_bytes > 1024:
+            return f"{prefix} Windows Disk2vhd VHDX 캡처 중: {tr_gib:.2f} / {tot_gib:.2f} GiB ({disk_pct:.1f}%){spd_suffix}"
+        if transferred_bytes > 1024:
+            return f"{prefix} Windows Disk2vhd VHDX 캡처 중 ({tr_gib:.2f} GiB 생성됨){spd_suffix}"
+        return f"{prefix} Windows Disk2vhd VHDX 캡처 및 원격 SHA-256 준비 중..."
+    if sub_stage == "hashing_remote_vhdx":
+        if total_bytes > 1024:
+            return f"{prefix} 원격 VHDX SHA-256 해시 계산 중 ({tot_gib:.2f} GiB)..."
+        return f"{prefix} 원격 VHDX SHA-256 해시 계산 중..."
     if sub_stage == "verifying_sha256":
         return f"{prefix} Staging SHA-256 무결성 검증 중 ({tot_gib:.2f} GiB)..."
     if sub_stage == "syncing_delta":
@@ -459,7 +467,7 @@ def _make_step_progress_reporter(
                 )
                 if j_row and j_row.state in (JobState.RUNNING.value, JobState.CUTOVER_RUNNING.value):
                     j_row.progress = max(float(j_row.progress or 0.0), job_pct)
-                    if update_verified_bytes:
+                    if update_verified_bytes and sub_stage not in ("preparing_disk2vhd", "capturing_vhdx", "hashing_remote_vhdx"):
                         j_row.verified_bytes = max(int(j_row.verified_bytes or 0), int(transferred_bytes))
                     cur_metrics = dict(j_row.metrics or {})
                     if speed_mbps > 0.01:

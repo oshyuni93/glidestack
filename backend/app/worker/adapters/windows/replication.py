@@ -7,6 +7,7 @@ import os
 import shutil
 import threading
 import time
+import uuid
 from typing import Any, Dict, List, Optional
 
 from app.core.config import settings
@@ -243,6 +244,226 @@ def pull_windows_vhdx_parallel(
         os.close(fd)
 
 
+def _run_windows_capture_async_with_polling(
+    conn_info: Dict[str, Any],
+    session,
+    capture_ps: str,
+    remote_target: str,
+    temp_dir: str,
+    disk_size_bytes: int,
+    progress_cb=None,
+    poll_interval_sec: float = 15.0,
+    max_consecutive_poll_errors: int = 8,
+) -> Dict[str, Any]:
+    """
+    Launch Disk2vhd capture + remote SHA-256 as a detached Windows background process
+    via WMI/CIM Win32_Process.Create (survives WinRM shell exit and avoids Windows WinRM's
+    8-hour MaxShellRunTime HTTP 400 termination), then poll status via short WinRM calls.
+
+    Backwards-compatible: if the initial WinRM call directly returns a completed capture JSON
+    containing 'sha256' (e.g., unit-test mocks or custom sync hooks), returns it immediately.
+    """
+    run_id = uuid.uuid4().hex[:10]
+    safe_target_dir = (temp_dir or r"C:\P2VTemp").replace("'", "''")
+    safe_target_path = (remote_target or "").replace("'", "''")
+    stem_name = os.path.splitext(os.path.basename(remote_target.replace("\\", "/")))[0].replace("'", "''")
+
+    launcher_ps = (
+        f"$ErrorActionPreference = 'Stop'\n"
+        f"$runId = '{run_id}'\n"
+        f"$workDir = Join-Path $env:TEMP 'p2v_async'\n"
+        f"New-Item -ItemType Directory -Path $workDir -Force | Out-Null\n"
+        f"$scriptFile = Join-Path $workDir \"p2v_cap_${{runId}}.ps1\"\n"
+        f"$runnerFile = Join-Path $workDir \"p2v_run_${{runId}}.ps1\"\n"
+        f"$statusFile = Join-Path $workDir \"p2v_status_${{runId}}.json\"\n"
+        f"$captureBody = @'\n"
+        f"{capture_ps.rstrip()}\n"
+        f"'@\n"
+        f"[IO.File]::WriteAllText($scriptFile, $captureBody, (New-Object Text.UTF8Encoding($false)))\n"
+        f"$runnerBody = @'\n"
+        f"$ErrorActionPreference = 'Stop'\n"
+        f"$scriptFile = '__SCRIPT_FILE__'\n"
+        f"$statusFile = '__STATUS_FILE__'\n"
+        f"$env:P2V_CAPTURE_STATUS_FILE = $statusFile\n"
+        f"function Write-FinalStatus([hashtable]$obj) {{\n"
+        f"  $tmp = \"$statusFile.tmp\"\n"
+        f"  ($obj | ConvertTo-Json -Depth 5 -Compress) | Set-Content -Path $tmp -Encoding UTF8\n"
+        f"  Move-Item -Path $tmp -Destination $statusFile -Force\n"
+        f"}}\n"
+        f"try {{\n"
+        f"  $outLines = & $scriptFile\n"
+        f"  $jsonLine = (@($outLines) | Where-Object {{ $_ -and $_.ToString().Trim().StartsWith('{{') }} | Select-Object -Last 1)\n"
+        f"  if (-not $jsonLine) {{ throw 'Capture script completed without JSON output' }}\n"
+        f"  $parsed = $jsonLine.ToString().Trim() | ConvertFrom-Json\n"
+        f"  Write-FinalStatus @{{ state = 'completed'; result = $parsed }}\n"
+        f"}} catch {{\n"
+        f"  $errMsg = $_.Exception.Message\n"
+        f"  if (-not $errMsg) {{ $errMsg = ($_ | Out-String).Trim() }}\n"
+        f"  Write-FinalStatus @{{ state = 'failed'; error = $errMsg }}\n"
+        f"  exit 1\n"
+        f"}}\n"
+        f"'@\n"
+        f"$runnerBody = $runnerBody.Replace('__SCRIPT_FILE__', $scriptFile.Replace(\"'\", \"''\")).Replace('__STATUS_FILE__', $statusFile.Replace(\"'\", \"''\"))\n"
+        f"[IO.File]::WriteAllText($runnerFile, $runnerBody, (New-Object Text.UTF8Encoding($false)))\n"
+        f"(@{{ state = 'starting'; target_dir = '{safe_target_dir}'; target_path = '{safe_target_path}'; stem_name = '{stem_name}'; bytes_written = [int64]0 }} | ConvertTo-Json -Compress) | Set-Content -Path $statusFile -Encoding UTF8\n"
+        f"$cmdLine = \"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `\"$runnerFile`\"\"\n"
+        f"$procRes = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = $cmdLine }}\n"
+        f"if ([int]$procRes.ReturnValue -ne 0 -or -not $procRes.ProcessId) {{\n"
+        f"  throw \"Failed to launch detached capture process via Win32_Process.Create (ReturnValue=$($procRes.ReturnValue))\"\n"
+        f"}}\n"
+        f"[PSCustomObject]@{{ mode = 'async_launched'; pid = [int]$procRes.ProcessId; status_file = $statusFile; script_file = $scriptFile; runner_file = $runnerFile; target_dir = '{safe_target_dir}'; target_path = '{safe_target_path}'; stem_name = '{stem_name}' }} | ConvertTo-Json -Compress\n"
+    )
+
+    rc, out, err = run_powershell(session, launcher_ps)
+    if rc != 0 or not out:
+        raise RuntimeError(f"REPLICATION_FAILED: Windows Disk2vhd capture launch failed: {err}")
+
+    launch_info = json.loads(out.strip().splitlines()[-1])
+    # Backwards compatibility: if a mock or sync hook already returned the final capture info
+    if "sha256" in launch_info and "remote_path" in launch_info:
+        return launch_info
+
+    if launch_info.get("mode") != "async_launched":
+        raise RuntimeError(f"REPLICATION_FAILED: Unexpected Disk2vhd launch response: {launch_info}")
+
+    bg_pid = int(launch_info["pid"])
+    status_file = str(launch_info["status_file"])
+    script_file = str(launch_info["script_file"])
+    runner_file = str(launch_info["runner_file"])
+    cur_target_dir = str(launch_info.get("target_dir") or temp_dir)
+    cur_target_path = str(launch_info.get("target_path") or remote_target)
+    cur_stem_name = str(launch_info.get("stem_name") or stem_name)
+
+    def _cleanup_async_files(sess_obj) -> None:
+        try:
+            sf = status_file.replace("'", "''")
+            scf = script_file.replace("'", "''")
+            rf = runner_file.replace("'", "''")
+            run_powershell(
+                sess_obj,
+                f"Remove-Item -Path '{sf}','{sf}.tmp','{scf}','{rf}' -Force -ErrorAction SilentlyContinue",
+            )
+        except Exception:
+            pass
+
+    poll_sess = session
+    consecutive_errors = 0
+    cap_start_ts = time.monotonic()
+    last_bytes = 0
+    last_bytes_ts = cap_start_ts
+
+    try:
+        while True:
+            if poll_interval_sec > 0:
+                time.sleep(poll_interval_sec)
+
+            ps_sf = status_file.replace("'", "''")
+            ps_td = cur_target_dir.replace("'", "''")
+            ps_tp = cur_target_path.replace("'", "''")
+            ps_st = cur_stem_name.replace("'", "''")
+            poll_ps = (
+                f"$ErrorActionPreference = 'SilentlyContinue'\n"
+                f"$stRaw = ''\n"
+                f"if (Test-Path '{ps_sf}') {{ $stRaw = Get-Content -Raw -Path '{ps_sf}' }}\n"
+                f"$alive = [bool](Get-Process -Id {bg_pid} -ErrorAction SilentlyContinue)\n"
+                f"$d2vAlive = [bool](Get-Process -Name 'disk2vhd64','disk2vhd' -ErrorAction SilentlyContinue)\n"
+                f"$tDir = '{ps_td}'; $tPath = '{ps_tp}'; $stem = '{ps_st}'\n"
+                f"$stObj = $null\n"
+                f"if ($stRaw) {{ try {{ $stObj = $stRaw | ConvertFrom-Json }} catch {{}} }}\n"
+                f"if ($stObj -and $stObj.target_dir) {{ $tDir = [string]$stObj.target_dir }}\n"
+                f"if ($stObj -and $stObj.target_path) {{ $tPath = [string]$stObj.target_path }}\n"
+                f"if ($stObj -and $stObj.stem_name) {{ $stem = [string]$stObj.stem_name }}\n"
+                f"$curSize = [int64]0\n"
+                f"if ($tPath -and (Test-Path $tPath)) {{\n"
+                f"  $it = Get-Item -Path $tPath -ErrorAction SilentlyContinue\n"
+                f"  if ($it) {{ $curSize = [int64]$it.Length }}\n"
+                f"}} elseif ($tDir -and (Test-Path $tDir)) {{\n"
+                f"  $c = Get-ChildItem -Path $tDir -Filter \"${{stem}}*.vhdx\" -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1\n"
+                f"  if ($c) {{ $curSize = [int64]$c.Length }}\n"
+                f"}}\n"
+                f"[PSCustomObject]@{{\n"
+                f"  alive = $alive\n"
+                f"  disk2vhd_alive = $d2vAlive\n"
+                f"  file_size_bytes = $curSize\n"
+                f"  status = $stObj\n"
+                f"}} | ConvertTo-Json -Depth 6 -Compress\n"
+            )
+
+            try:
+                p_rc, p_out, p_err = run_powershell(poll_sess, poll_ps)
+                if p_rc != 0 or not p_out:
+                    raise RuntimeError(p_err or f"rc={p_rc} empty poll stdout")
+                poll_data = json.loads(p_out.strip().splitlines()[-1])
+                consecutive_errors = 0
+            except Exception as poll_exc:
+                consecutive_errors += 1
+                if consecutive_errors >= max_consecutive_poll_errors:
+                    raise RuntimeError(
+                        f"SOURCE_CONNECTION_FAILED: WinRM polling failed {consecutive_errors} consecutive times during Disk2vhd capture: {poll_exc}"
+                    ) from poll_exc
+                # Refresh WinRM session transparently on transient HTTP 400 / socket drop
+                try:
+                    poll_sess = open_winrm_session(conn_info)
+                except Exception:
+                    pass
+                continue
+
+            status_obj = poll_data.get("status") or {}
+            state = str(status_obj.get("state") or "capturing_vhdx")
+            if status_obj.get("target_dir"):
+                cur_target_dir = str(status_obj["target_dir"])
+            if status_obj.get("target_path"):
+                cur_target_path = str(status_obj["target_path"])
+            if status_obj.get("stem_name"):
+                cur_stem_name = str(status_obj["stem_name"])
+
+            if state == "completed":
+                res = status_obj.get("result") or {}
+                if not res.get("sha256") or not res.get("remote_path"):
+                    raise RuntimeError(f"REPLICATION_FAILED: Disk2vhd capture completed with invalid result: {res}")
+                return res
+
+            if state == "failed":
+                err_detail = str(status_obj.get("error") or "Unknown background capture error")
+                raise RuntimeError(f"REPLICATION_FAILED: Windows Disk2vhd capture failed: {err_detail}")
+
+            cur_size = max(int(poll_data.get("file_size_bytes") or 0), int(status_obj.get("bytes_written") or 0))
+            est_total = int(status_obj.get("estimated_bytes") or 0)
+            if state == "hashing_remote_vhdx" and cur_size > 0:
+                effective_total = cur_size
+            else:
+                effective_total = est_total if est_total > 0 else disk_size_bytes
+            now_ts = time.monotonic()
+            if cur_size < last_bytes:
+                # Fallback attempt recreated a fresh VHDX; reset baseline so speed/ETA stay accurate
+                cap_start_ts = now_ts
+                last_bytes = cur_size
+                last_bytes_ts = now_ts
+                speed_mbps = 0.0
+            elif cur_size > last_bytes and now_ts > last_bytes_ts:
+                speed_mbps = round(((cur_size - last_bytes) / (1024 * 1024)) / max(now_ts - last_bytes_ts, 0.1), 2)
+                last_bytes = cur_size
+                last_bytes_ts = now_ts
+            elif cur_size > 0 and now_ts > cap_start_ts:
+                speed_mbps = round((cur_size / (1024 * 1024)) / max(now_ts - cap_start_ts, 0.1), 2)
+            else:
+                speed_mbps = 0.0
+
+            if progress_cb:
+                sub_stage = "hashing_remote_vhdx" if state == "hashing_remote_vhdx" else "capturing_vhdx"
+                try:
+                    progress_cb(cur_size, max(effective_total, cur_size), speed_mbps, sub_stage)
+                except Exception:
+                    pass
+
+            if not poll_data.get("alive") and not poll_data.get("disk2vhd_alive"):
+                raise RuntimeError(
+                    f"REPLICATION_FAILED: Background Windows Disk2vhd capture process (PID={bg_pid}) exited unexpectedly before completion (last_state={state}, last_size={cur_size}B)."
+                )
+    finally:
+        _cleanup_async_files(poll_sess)
+
+
 def copy_windows_vss_to_staging(
     snapshot_ref: str,
     destination_path: str,
@@ -316,21 +537,40 @@ Get-Process -Name 'disk2vhd64','disk2vhd' -ErrorAction SilentlyContinue | Stop-P
 New-Item -Path 'HKCU:\Software\Sysinternals\Disk2vhd' -Force | Out-Null
 New-ItemProperty -Path 'HKCU:\Software\Sysinternals\Disk2vhd' -Name 'EulaAccepted' -Value 1 -PropertyType DWord -Force | Out-Null
 
+function Write-P2VStageStatus([hashtable]$obj) {
+  if ($env:P2V_CAPTURE_STATUS_FILE) {
+    try {
+      $tmp = "$($env:P2V_CAPTURE_STATUS_FILE).tmp"
+      ($obj | ConvertTo-Json -Depth 4 -Compress) | Set-Content -Path $tmp -Encoding UTF8
+      Move-Item -Path $tmp -Destination $env:P2V_CAPTURE_STATUS_FILE -Force
+    } catch {}
+  }
+}
+
 $targetPath = '{remote_target}'
 $targetDir = '{temp_dir}'
 $targetFileName = [IO.Path]::GetFileName($targetPath)
+
+$diskUsedEst = [int64]0
+if ('{disk_number}' -match '^\d+$') {
+  foreach ($p in @(Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter })) {
+    $v = Get-Volume -DriveLetter $p.DriveLetter -ErrorAction SilentlyContinue
+    if ($v -and $v.Size -gt 0) {
+      $vu = [Math]::Max([int64]0, [int64]($v.Size - $v.SizeRemaining))
+      $ptd = "$($p.DriveLetter):\P2VTemp"
+      if (Test-Path $ptd) {
+        $ptb = [int64]((Get-ChildItem -Path $ptd -Filter '*.vhdx' -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
+        $vu = [Math]::Max([int64]0, [int64]($vu - $ptb))
+      }
+      $diskUsedEst += $vu
+    }
+  }
+}
 
 # If capturing to a local temp path (not UNC SMB), auto-select a fixed NTFS drive with more free space when C: is tight
 if ($targetPath -notmatch '^\\\\') {
   $origDrive = $targetPath.Substring(0, 1).ToUpper()
   $fixedVols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystem -eq 'NTFS' })
-  $diskUsedEst = 0
-  if ('{disk_number}' -match '^\d+$') {
-    foreach ($p in @(Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter })) {
-      $v = Get-Volume -DriveLetter $p.DriveLetter -ErrorAction SilentlyContinue
-      if ($v -and $v.Size -gt 0) { $diskUsedEst += [Math]::Max([int64]0, [int64]($v.Size - $v.SizeRemaining)) }
-    }
-  }
   $origVol = $fixedVols | Where-Object { $_.DriveLetter.ToString().ToUpper() -eq $origDrive } | Select-Object -First 1
   $origFree = if ($origVol) { [int64]$origVol.SizeRemaining } else { 0 }
   $needBytes = [Math]::Max([int64]21474836480, [int64]($diskUsedEst * 1.15))
@@ -351,6 +591,8 @@ $altDisk0 = "${stemPath}-0.vhdx"
 Get-ChildItem -Path $targetDir -Filter "${stemName}*.vhdx" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 Remove-Item -Path $targetPath -Force -ErrorAction SilentlyContinue
 
+Write-P2VStageStatus @{ state = 'capturing_vhdx'; target_dir = $targetDir; target_path = $targetPath; stem_name = $stemName; bytes_written = [int64]0; estimated_bytes = $diskUsedEst }
+
 $volTokens = @('{volumes_arg}' -split '\s+' | Where-Object { $_ -and $_.Trim().Length -gt 0 })
 if ($volTokens.Count -eq 0) { $volTokens = @('*') }
 
@@ -364,7 +606,7 @@ function Find-Disk2vhdOutput([string]$dirPath, [string]$exactPath, [string]$pref
   return $null
 }
 
-function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$outDir, [string]$prefix, [int]$stallTimeoutSec) {
+function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$outDir, [string]$prefix, [int]$stallTimeoutSec, [int]$growthStallTimeoutSec = 900) {
   Get-ChildItem -Path $outDir -Filter "${prefix}*.vhdx" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
   Remove-Item -Path $outFile -Force -ErrorAction SilentlyContinue
   $argList = @('-accepteula') + $tokens + @($outFile)
@@ -372,16 +614,36 @@ function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$ou
   $null = $proc.Handle
   $waited = 0
   $created = $false
+  $lastSize = [int64]0
+  $noGrowthSec = 0
   while (-not $proc.HasExited) {
     Start-Sleep -Seconds 5
     $waited += 5
     $found = Find-Disk2vhdOutput $outDir $outFile $prefix
-    if ($found) { $created = $true }
+    if ($found) {
+      $created = $true
+      $curSize = [int64]$found.Length
+      if ($curSize -gt $lastSize) {
+        $lastSize = $curSize
+        $noGrowthSec = 0
+      } else {
+        $noGrowthSec += 5
+      }
+      if (($waited % 15) -eq 0) {
+        Write-P2VStageStatus @{ state = 'capturing_vhdx'; target_dir = $outDir; target_path = $outFile; stem_name = $prefix; bytes_written = $lastSize; estimated_bytes = $diskUsedEst }
+      }
+      if ($noGrowthSec -ge $growthStallTimeoutSec) {
+        $winTitle = ''
+        try { $proc.Refresh(); $winTitle = [string]$proc.MainWindowTitle } catch {}
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        return [PSCustomObject]@{ ok = $false; stalled = $true; stalled_after_create = $true; last_size = $lastSize; exit_code = -998; win_title = $winTitle; args = ($argList -join ' ') }
+      }
+    }
     if (-not $created -and $waited -ge $stallTimeoutSec) {
       $winTitle = ''
       try { $proc.Refresh(); $winTitle = [string]$proc.MainWindowTitle } catch {}
       Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-      return [PSCustomObject]@{ ok = $false; stalled = $true; exit_code = -999; win_title = $winTitle; args = ($argList -join ' ') }
+      return [PSCustomObject]@{ ok = $false; stalled = $true; stalled_after_create = $false; last_size = [int64]0; exit_code = -999; win_title = $winTitle; args = ($argList -join ' ') }
     }
   }
   $proc.WaitForExit()
@@ -391,9 +653,9 @@ function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$ou
     if ($foundFinal.FullName -ine $outFile) {
       Move-Item -Path $foundFinal.FullName -Destination $outFile -Force
     }
-    return [PSCustomObject]@{ ok = $true; stalled = $false; exit_code = 0; win_title = ''; args = ($argList -join ' ') }
+    return [PSCustomObject]@{ ok = $true; stalled = $false; stalled_after_create = $false; last_size = [int64]$foundFinal.Length; exit_code = 0; win_title = ''; args = ($argList -join ' ') }
   }
-  return [PSCustomObject]@{ ok = $false; stalled = $false; exit_code = $code; win_title = ''; args = ($argList -join ' ') }
+  return [PSCustomObject]@{ ok = $false; stalled = $false; stalled_after_create = $false; last_size = $lastSize; exit_code = $code; win_title = ''; args = ($argList -join ' ') }
 }
 
 $tempMounts = @()
@@ -431,11 +693,34 @@ try {
     $volTokens = & $mountBootParts $volTokens
   }
 
-  $res = Invoke-Disk2vhdAttempt $volTokens $targetPath $targetDir $stemName 180
+  # Proactively skip hidden OEM/WinRE Recovery partitions on Windows 10/11 disks by switching '*' to
+  # explicit lettered volumes + temporarily mounted EFI/System Reserved upfront (avoids Disk2vhd stalling on Recovery).
+  $usedExplicitUpfront = $false
+  if (($volTokens -contains '*') -and ('{disk_number}' -match '^\d+$')) {
+    $recGuid = '{de94bba4-06d1-4d40-a16a-bfd50179d6ac}'
+    $hasRecovery = @(
+      Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue |
+      Where-Object { ($_.Type -match 'Recovery') -or ($_.GptType -and $_.GptType.ToLower() -eq $recGuid) }
+    ).Count -gt 0
+    if ($hasRecovery) {
+      $explicitUpfront = @(
+        Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue |
+        Where-Object { $_.DriveLetter -and [int][char]$_.DriveLetter -ne 0 } |
+        ForEach-Object { "$($_.DriveLetter):" } |
+        Select-Object -Unique
+      )
+      if ($explicitUpfront.Count -gt 0) {
+        $volTokens = & $mountBootParts $explicitUpfront
+        $usedExplicitUpfront = $true
+      }
+    }
+  }
+
+  $res = Invoke-Disk2vhdAttempt $volTokens $targetPath $targetDir $stemName 180 900
 
   # Automatic fallback: if '*' stalled/failed (common on Windows 10/11 disks with OEM/WinRE Recovery partitions),
   # retry using explicit lettered volumes + temporarily mounted EFI/System Reserved (skipping Recovery partitions).
-  if (-not $res.ok -and ($volTokens -contains '*') -and ('{disk_number}' -match '^\d+$')) {
+  if (-not $res.ok -and (-not $usedExplicitUpfront) -and ($volTokens -contains '*') -and ('{disk_number}' -match '^\d+$')) {
     $explicitLetters = @(
       Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue |
       Where-Object { $_.DriveLetter -and [int][char]$_.DriveLetter -ne 0 } |
@@ -444,7 +729,7 @@ try {
     )
     if ($explicitLetters.Count -gt 0) {
       $fallbackTokens = & $mountBootParts $explicitLetters
-      $res = Invoke-Disk2vhdAttempt $fallbackTokens $targetPath $targetDir $stemName 180
+      $res = Invoke-Disk2vhdAttempt $fallbackTokens $targetPath $targetDir $stemName 180 900
     }
   }
 
@@ -459,6 +744,9 @@ try {
     } catch {}
     $dirFiles = (@(Get-ChildItem -Path $targetDir -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name)($($_.Length)B)" }) -join ', ')
     $titleNote = if ($res.win_title) { " | Window='$($res.win_title)'" } else { '' }
+    if ($res.stalled -and $res.stalled_after_create) {
+      throw "Disk2vhd stalled with no file growth for 900s at $($res.last_size)B on '$targetPath' (args=$($res.args) | Drives=[$volDiag] | TempFiles=[$dirFiles]$titleNote$vssEvts)"
+    }
     if ($res.stalled) {
       throw "Disk2vhd stalled for 180s without creating '$targetPath' (args=$($res.args) | Drives=[$volDiag] | TempFiles=[$dirFiles]$titleNote$vssEvts)"
     }
@@ -471,6 +759,7 @@ try {
 }
 if (-not (Test-Path $targetPath)) { throw "Disk2vhd completed but output file '$targetPath' was not found" }
 $item = Get-Item -Path $targetPath
+Write-P2VStageStatus @{ state = 'hashing_remote_vhdx'; target_dir = $targetDir; target_path = $targetPath; stem_name = $stemName; bytes_written = [int64]$item.Length; estimated_bytes = [int64]$item.Length }
 $hash = (Get-FileHash -Path $targetPath -Algorithm SHA256).Hash.ToLower()
 [PSCustomObject]@{
   remote_path = $item.FullName
@@ -514,12 +803,17 @@ $hash = (Get-FileHash -Path $targetPath -Algorithm SHA256).Hash.ToLower()
                     progress_cb(0, disk_size_bytes, 0.0, "capturing_vhdx")
                 except Exception:
                     pass
-            rc, out, err = run_powershell(session, capture_ps)
-            if rc != 0 or not out:
-                raise RuntimeError(f"REPLICATION_FAILED: Windows Disk2vhd capture failed: {err}")
+            cap_info = _run_windows_capture_async_with_polling(
+                conn_info=conn_info,
+                session=session,
+                capture_ps=capture_ps,
+                remote_target=remote_target,
+                temp_dir=temp_dir,
+                disk_size_bytes=disk_size_bytes,
+                progress_cb=progress_cb,
+                poll_interval_sec=float(options.get("capture_poll_interval_sec", 15.0)),
+            )
             remote_vhdx_created = True
-
-            cap_info = json.loads(out)
             actual_remote_target = cap_info.get("remote_path") or remote_target
             remote_size = int(cap_info["size_bytes"])
             remote_sha = cap_info["sha256"].lower()

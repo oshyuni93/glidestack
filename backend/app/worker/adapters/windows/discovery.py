@@ -50,7 +50,13 @@ foreach ($d in @(Get-Disk | Sort-Object Number)) {
     $vol = $null
     if ($p.DriveLetter) { $vol = Get-Volume -DriveLetter $p.DriveLetter }
     if ($vol -and $vol.Size -gt 0) {
-      $diskUsedBytes += [Math]::Max([int64]0, [int64]($vol.Size - $vol.SizeRemaining))
+      $volUsed = [Math]::Max([int64]0, [int64]($vol.Size - $vol.SizeRemaining))
+      $p2vTempDir = "$($p.DriveLetter):\P2VTemp"
+      if (Test-Path $p2vTempDir) {
+        $p2vTempBytes = [int64]((Get-ChildItem -Path $p2vTempDir -Filter '*.vhdx' -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
+        $volUsed = [Math]::Max([int64]0, [int64]($volUsed - $p2vTempBytes))
+      }
+      $diskUsedBytes += $volUsed
       $hasVolUsage = $true
     }
     $gpt = [string]$p.GptType

@@ -15,7 +15,7 @@
   "source_sha256": "5815f8d303d7659bc92c2b2eeeb51502188b95747f8b061bde805918bc2c5549",
   "output_sha256": "5815f8d303d7659bc92c2b2eeeb51502188b95747f8b061bde805918bc2c5549",
   "source_immutable_verified": true,
-  "work_image_path": "/home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-prog-test/dsk-prog-01/test/work-g000001.raw",
+  "work_image_path": "/app/staging_storage/job-prog-test/dsk-prog-01/test/work-g000001.raw",
   "sandbox_isolated": true,
   "changes": [
     {
@@ -46,9 +46,9 @@
   ],
   "warnings": [],
   "commands_planned": [
-    "virt-inspector --format raw -a /home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-prog-test/dsk-prog-01/test/work-g000001.raw",
-    "virt-customize --format raw -a /home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-prog-test/dsk-prog-01/test/work-g000001.raw --run-command 'update-initramfs -u'"
+    "virt-inspector --format raw -a /app/staging_storage/job-prog-test/dsk-prog-01/test/work-g000001.raw",
+    "virt-customize --format raw -a /app/staging_storage/job-prog-test/dsk-prog-01/test/work-g000001.raw --run-command 'update-initramfs -u'"
   ],
   "boot_validation": "pending",
-  "generated_at": "2026-12-07T11:52:49.042974+00:00"
+  "generated_at": "2026-12-09T12:06:43.958733+00:00"
 }
