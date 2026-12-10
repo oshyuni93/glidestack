@@ -68,9 +68,42 @@ try {
     $fw = 'UEFI'
   }
 }
-$bitlockerText = (& manage-bde -status 2>&1 | Out-String)
-$bitlockerActive = ($bitlockerText -match 'Protection On' -or $bitlockerText -match 'Conversion Status:\s+Fully Encrypted' -or $bitlockerText -match 'Encryption in Progress')
-$vssText = (& vssadmin list writers 2>&1 | Out-String)
+$bitlockerText = ''
+$bitlockerActive = $false
+$bdeCmd = Get-Command manage-bde -ErrorAction SilentlyContinue
+if ($bdeCmd) {
+  try {
+    $bitlockerText = (& $bdeCmd.Source -status 2>&1 | Out-String)
+    $bitlockerActive = ($bitlockerText -match 'Protection On' -or $bitlockerText -match 'Conversion Status:\s+Fully Encrypted' -or $bitlockerText -match 'Encryption in Progress')
+  } catch {
+    $bitlockerActive = $false
+  }
+  $global:LASTEXITCODE = 0
+} elseif (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue) {
+  try {
+    $blVols = @(Get-BitLockerVolume -ErrorAction SilentlyContinue)
+    $bitlockerActive = (@($blVols | Where-Object { $_.ProtectionStatus -eq 'On' -or [string]$_.VolumeStatus -match 'Encrypted|EncryptionInProgress' }).Count -gt 0)
+  } catch {
+    $bitlockerActive = $false
+  }
+} else {
+  try {
+    $encVols = @(Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -ErrorAction SilentlyContinue)
+    $bitlockerActive = (@($encVols | Where-Object { $_.ProtectionStatus -eq 1 -or $_.ConversionStatus -in @(1, 2) }).Count -gt 0)
+  } catch {
+    $bitlockerActive = $false
+  }
+}
+$vssText = ''
+$vssCmd = Get-Command vssadmin -ErrorAction SilentlyContinue
+if ($vssCmd) {
+  try {
+    $vssText = (& $vssCmd.Source list writers 2>&1 | Out-String)
+  } catch {
+    $vssText = ''
+  }
+  $global:LASTEXITCODE = 0
+}
 $virtioDrivers = @(Get-CimInstance Win32_PnPSignedDriver | Where-Object { $_.DeviceName -match 'VirtIO|Red Hat' } | Select-Object -ExpandProperty DeviceName)
 $cVol = Get-Volume -DriveLetter C -ErrorAction SilentlyContinue
 $cTotal = if ($cVol) { [int64]$cVol.Size } else { 0 }
@@ -199,7 +232,11 @@ done
         "interpreter": "powershell",
         "content": r"""$ErrorActionPreference = 'SilentlyContinue'
 Write-Output '=== 1. BitLocker Status ==='
-manage-bde -status
+if (Get-Command manage-bde -ErrorAction SilentlyContinue) {
+  manage-bde -status
+} else {
+  Write-Output 'BitLocker feature (manage-bde) not installed — BitLocker inactive'
+}
 
 Write-Output '=== 2. VSS Writers State ==='
 vssadmin list writers
@@ -642,7 +679,11 @@ fltmc filters
 
 Write-Output '=== 2. Priority 2: VSS Writers & BitLocker Check ==='
 vssadmin list writers
-manage-bde -status
+if (Get-Command manage-bde -ErrorAction SilentlyContinue) {
+  manage-bde -status
+} else {
+  Write-Output 'BitLocker feature (manage-bde) not installed — BitLocker inactive'
+}
 """,
     },
     {

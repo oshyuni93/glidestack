@@ -313,3 +313,24 @@ def test_async_capture_uses_estimated_bytes_and_skips_recovery_and_p2vtemp(tmp_p
     assert len(cap_events) == 1
     assert cap_events[0][1] == 4096  # used estimated_bytes instead of stale 999999
 
+
+def test_windows_discovery_guards_missing_manage_bde_and_vssadmin():
+    """Verify Windows discovery/precheck scripts guard manage-bde & vssadmin for servers without BitLocker feature."""
+    from app.services.script_registry import DEFAULT_AUTOMATION_SCRIPTS
+    from app.worker.adapters.windows.discovery import WINDOWS_DISCOVERY_PS
+
+    reg_by_key = {s["script_key"]: s["content"] for s in DEFAULT_AUTOMATION_SCRIPTS}
+    assert WINDOWS_DISCOVERY_PS.strip() == reg_by_key["windows_discovery"].strip()
+
+    for script in (WINDOWS_DISCOVERY_PS, reg_by_key["windows_discovery"]):
+        assert "& manage-bde" not in script
+        assert "& vssadmin" not in script
+        assert "Get-Command manage-bde -ErrorAction SilentlyContinue" in script
+        assert "Get-BitLockerVolume" in script
+        assert "Win32_EncryptableVolume" in script
+        assert "Get-Command vssadmin -ErrorAction SilentlyContinue" in script
+
+    for key in ("windows_precheck", "windows_cbt_probe"):
+        assert "Get-Command manage-bde -ErrorAction SilentlyContinue" in reg_by_key[key]
+
+
