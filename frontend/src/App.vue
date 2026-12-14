@@ -532,11 +532,17 @@
             <div class="card-header">
               <span class="card-title">원본 서버 Discovery 상세 조회 (내부 디스크만 포함, 외부 SAN/NAS 자동 제외)</span>
               <div style="display: flex; gap: 0.6rem; align-items: center;">
-                <select v-model="selectedSourceId" @change="loadSourceDisksAndPrecheck" style="width: 320px;">
-                  <option v-for="s in sources" :key="s.id" :value="s.id">
-                    {{ s.hostname }} ({{ s.os_type }} - {{ s.id }})
-                  </option>
-                </select>
+                <SearchableSelect
+                  id="discovery-source-select"
+                  v-model="selectedSourceId"
+                  :options="sourceSelectOptions"
+                  :quick-filters="sourceQuickFilters"
+                  aria-label="Discovery 대상 서버 선택"
+                  placeholder="원본 서버 선택"
+                  search-placeholder="호스트명, IP, OS, Precheck, ID 검색..."
+                  width="360px"
+                  @change="loadSourceDisksAndPrecheck"
+                />
                 <button type="button" class="btn btn-sm btn-secondary" @click="openScripts('DISCOVERY')">Discovery 스크립트 보기/수정</button>
                 <button class="btn btn-sm" @click="triggerDiscovery(selectedSourceId)">Discovery 재수집</button>
               </div>
@@ -633,11 +639,17 @@
             <div class="card-header">
               <span class="card-title">사전 호환성 및 Snapshot/CBT 검증 (Precheck)</span>
               <div style="display: flex; gap: 0.6rem; align-items: center;">
-                <select v-model="selectedSourceId" aria-label="Precheck 대상 서버 선택" @change="loadSourceDisksAndPrecheck" style="width: 320px;">
-                  <option v-for="s in sources" :key="s.id" :value="s.id">
-                    {{ s.hostname }} ({{ s.os_type }} - {{ s.precheck_status }})
-                  </option>
-                </select>
+                <SearchableSelect
+                  id="precheck-source-select"
+                  v-model="selectedSourceId"
+                  :options="sourceSelectOptions"
+                  :quick-filters="sourceQuickFilters"
+                  aria-label="Precheck 대상 서버 선택"
+                  placeholder="원본 서버 선택"
+                  search-placeholder="호스트명, IP, OS, Precheck, ID 검색..."
+                  width="360px"
+                  @change="loadSourceDisksAndPrecheck"
+                />
                 <button type="button" class="btn btn-sm btn-secondary" @click="openScripts('PRECHECK')">Precheck 스크립트 보기/수정</button>
               </div>
             </div>
@@ -846,11 +858,17 @@
             <div class="card-header">
               <span class="card-title">Migration Jobs 오케스트레이션 (16단계 파이프라인, Guest Adaptation, Checkpoint/Resume, 구조화 로그)</span>
               <div style="display: flex; gap: 0.6rem; align-items: center;">
-                <select v-model="selectedJobId" aria-label="Migration Job 선택" @change="loadJobDetails" style="width: 340px;">
-                  <option v-for="j in jobs" :key="j.id" :value="j.id">
-                    {{ j.id }} — {{ j.source_hostname }} [{{ j.state }} / {{ j.progress }}%]
-                  </option>
-                </select>
+                <SearchableSelect
+                  id="jobs-select"
+                  v-model="selectedJobId"
+                  :options="jobSelectOptions"
+                  :quick-filters="jobQuickFilters"
+                  aria-label="Migration Job 선택"
+                  placeholder="Migration Job 선택"
+                  search-placeholder="호스트명, Job ID, 상태, 단계 검색..."
+                  width="380px"
+                  @change="loadJobDetails"
+                />
                 <button type="button" class="btn btn-sm btn-secondary" @click="selectTab('adaptation')">Adaptation Report</button>
                 <button type="button" class="btn btn-sm btn-secondary" @click="openScripts('MIGRATION')">Migration 스크립트</button>
               </div>
@@ -1334,11 +1352,17 @@
           <div class="card">
             <div class="card-header">
               <span class="card-title">최종 Cutover 승인·전환 및 Rollback 제어 (Plan Hash 검증 • Approver/Operator 역할 분리)</span>
-              <select v-model="selectedJobId" aria-label="Cutover 대상 Job 선택" @change="loadCutoverStatus" style="width: 360px;">
-                <option v-for="j in jobs" :key="j.id" :value="j.id">
-                  {{ j.id }} — {{ j.source_hostname }} ({{ j.state }})
-                </option>
-              </select>
+              <SearchableSelect
+                id="cutover-job-select"
+                v-model="selectedJobId"
+                :options="jobSelectOptions"
+                :quick-filters="jobQuickFilters"
+                aria-label="Cutover 대상 Job 선택"
+                placeholder="Cutover 대상 Job 선택"
+                search-placeholder="호스트명, Job ID, 상태 검색..."
+                width="380px"
+                @change="loadCutoverStatus"
+              />
             </div>
 
             <div v-if="cutoverStatus.job_id" style="display: flex; flex-direction: column; gap: 1rem;">
@@ -2111,11 +2135,17 @@
         <div class="ui-form-row">
           <label for="plan-source" class="ui-form-label"><span class="ui-required-mark">*</span>원본 서버 선택</label>
           <div class="ui-form-control">
-            <select id="plan-source" v-model="newPlan.source_id" :disabled="Boolean(editingPlanId)" @change="onPlanSourceChange">
-              <option v-for="s in sources" :key="s.id" :value="s.id">
-                {{ s.hostname }} ({{ s.os_type }} / {{ s.firmware_type }} / Precheck: {{ s.precheck_status }})
-              </option>
-            </select>
+            <SearchableSelect
+              id="plan-source"
+              v-model="newPlan.source_id"
+              :options="sourceSelectOptions"
+              :quick-filters="sourceQuickFilters"
+              :disabled="Boolean(editingPlanId)"
+              aria-label="Migration Plan 원본 서버 선택"
+              placeholder="원본 서버를 검색하여 선택하세요"
+              search-placeholder="호스트명, IP, OS, 펌웨어, Precheck 검색..."
+              @change="onPlanSourceChange"
+            />
           </div>
         </div>
         <div class="ui-form-row">
@@ -2877,6 +2907,7 @@ import ActionIconButton from './components/ActionIconButton.vue'
 import SortableTh from './components/SortableTh.vue'
 import TableFilterBar from './components/TableFilterBar.vue'
 import DashboardPieChart from './components/DashboardPieChart.vue'
+import SearchableSelect from './components/SearchableSelect.vue'
 import { filterItems, sortItems, toggleSort } from './utils/tableSort'
 
 const scriptCategoryFilter = ref('ALL')
@@ -3750,6 +3781,46 @@ const currentTabObj = computed(() => {
 })
 const currentSourceObj = computed(() => sources.value.find(s => s.id === selectedSourceId.value) || sources.value[0])
 const currentJobObj = computed(() => jobs.value.find(j => j.id === selectedJobId.value) || jobs.value[0])
+
+const sourceQuickFilters = [
+  { value: 'ALL', label: '전체' },
+  { value: 'Linux', label: 'Linux' },
+  { value: 'Windows', label: 'Windows' },
+  { value: 'PASSED', label: 'PASSED' },
+  { value: 'BLOCKED', label: 'BLOCKED' },
+]
+
+const sourceSelectOptions = computed(() =>
+  sources.value.map(s => ({
+    value: s.id,
+    label: s.hostname,
+    sublabel: `${s.address || '-'} · ${s.os_type}${s.firmware_type ? ` / ${s.firmware_type}` : ''} · Precheck: ${s.precheck_status || '-'} · ${s.id}`,
+    badge: s.os_type,
+    badgeClass: s.os_type === 'Windows' ? 'badge-purple' : 'badge-info',
+    groups: [s.os_type, s.precheck_status].filter(Boolean),
+    searchText: `${s.hostname || ''} ${s.address || ''} ${s.os_type || ''} ${s.os_version || ''} ${s.firmware_type || ''} ${s.precheck_status || ''} ${s.id || ''}`,
+  }))
+)
+
+const jobQuickFilters = [
+  { value: 'ALL', label: '전체' },
+  { value: 'RUNNING', label: 'RUNNING' },
+  { value: 'CUTOVER_PENDING', label: 'CUTOVER_PENDING' },
+  { value: 'FAILED', label: 'FAILED' },
+  { value: 'COMPLETED', label: 'COMPLETED' },
+]
+
+const jobSelectOptions = computed(() =>
+  jobs.value.map(j => ({
+    value: j.id,
+    label: `${j.source_hostname || j.id} (${j.id})`,
+    sublabel: `${j.current_step || '-'} · ${Number(j.progress || 0).toFixed(0)}%${j.plan_name ? ` · ${j.plan_name}` : ''}`,
+    badge: j.state,
+    badgeClass: stateBadgeClass(j.state),
+    group: j.state,
+    searchText: `${j.id || ''} ${j.source_hostname || ''} ${j.plan_name || ''} ${j.state || ''} ${j.current_step || ''}`,
+  }))
+)
 const currentLiveTransfer = computed(() => {
   const j = currentJobObj.value
   if (!j || (j.state !== 'RUNNING' && j.state !== 'CUTOVER_RUNNING')) return null

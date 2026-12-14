@@ -334,3 +334,48 @@ def test_windows_discovery_guards_missing_manage_bde_and_vssadmin():
         assert "Get-Command manage-bde -ErrorAction SilentlyContinue" in reg_by_key[key]
 
 
+def test_resolve_existing_staged_generation_supports_windows_vhdx_and_gen2(tmp_path, monkeypatch):
+    """Verify resume resolves 000001.vhdx / 000002.vhdx with vhdx format instead of falling back to missing .raw."""
+    from unittest.mock import MagicMock
+    from app.core.config import settings
+    from app.worker.orchestrator import _infer_disk_image_format, _resolve_existing_staged_generation
+
+    monkeypatch.setattr(settings, "staging_storage_path", str(tmp_path))
+
+    # Mock DB session returning no checkpoint so disk fallback path is exercised
+    fake_db = MagicMock()
+    fake_db.query.return_value.filter.return_value.order_by.return_value.first.return_value = None
+
+    job_id = "job-win-resume"
+    disk_id = "dsk-src-win-01"
+    gen_dir = tmp_path / job_id / disk_id / "generations"
+    gen_dir.mkdir(parents=True, exist_ok=True)
+    vhdx_gen1 = gen_dir / "000001.vhdx"
+    vhdx_gen1.write_bytes(b"vhdxfile" + b"\x00" * 64)
+
+    path, fmt, gen = _resolve_existing_staged_generation(fake_db, job_id, disk_id)
+    assert path == str(vhdx_gen1)
+    assert fmt == "vhdx"
+    assert gen == 1
+
+    # When generation 2 VHDX also exists, prefer gen 2
+    vhdx_gen2 = gen_dir / "000002.vhdx"
+    vhdx_gen2.write_bytes(b"vhdxfile" + b"\x00" * 64)
+    path2, fmt2, gen2 = _resolve_existing_staged_generation(fake_db, job_id, disk_id)
+    assert path2 == str(vhdx_gen2)
+    assert fmt2 == "vhdx"
+    assert gen2 == 2
+
+    # When a VERIFIED Checkpoint points to an existing file, prefer it
+    chk = MagicMock()
+    chk.destination_id = str(vhdx_gen1)
+    fake_db.query.return_value.filter.return_value.order_by.return_value.first.return_value = chk
+    path_chk, fmt_chk, gen_chk = _resolve_existing_staged_generation(fake_db, job_id, disk_id)
+    assert path_chk == str(vhdx_gen1)
+    assert fmt_chk == "vhdx"
+    assert gen_chk == 1
+    assert _infer_disk_image_format("000001.raw") == "raw"
+    assert _infer_disk_image_format("000001.vhdx") == "vhdx"
+
+
+

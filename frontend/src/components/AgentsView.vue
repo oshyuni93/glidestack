@@ -195,11 +195,15 @@
         <div class="ui-form-row">
           <label for="deploy-source" class="ui-form-label"><span class="ui-required-mark">*</span>대상 원본 서버</label>
           <div class="ui-form-control">
-            <select id="deploy-source" v-model="deployForm.source_id" required>
-              <option v-for="s in sources" :key="s.id" :value="s.id">
-                {{ s.hostname }} ({{ s.os_type }} · {{ s.address }} · {{ s.connection_method }})
-              </option>
-            </select>
+            <SearchableSelect
+              id="deploy-source"
+              v-model="deployForm.source_id"
+              :options="sourceSelectOptions"
+              :quick-filters="sourceQuickFilters"
+              aria-label="원격 Agent 배포 대상 원본 서버 선택"
+              placeholder="대상 원본 서버를 검색하여 선택하세요"
+              search-placeholder="호스트명, IP, OS, 접속방식 검색..."
+            />
           </div>
         </div>
         <div class="ui-form-row">
@@ -270,11 +274,15 @@
         <div class="ui-form-row">
           <label for="tok-source" class="ui-form-label"><span class="ui-required-mark">*</span>대상 원본 서버</label>
           <div class="ui-form-control">
-            <select id="tok-source" v-model="tokenForm.source_id" required>
-              <option v-for="s in sources" :key="s.id" :value="s.id">
-                {{ s.hostname }} ({{ s.os_type }} · {{ s.address }})
-              </option>
-            </select>
+            <SearchableSelect
+              id="tok-source"
+              v-model="tokenForm.source_id"
+              :options="sourceSelectOptions"
+              :quick-filters="sourceQuickFilters"
+              aria-label="등록 토큰 발급 대상 원본 서버 선택"
+              placeholder="대상 원본 서버를 검색하여 선택하세요"
+              search-placeholder="호스트명, IP, OS 검색..."
+            />
           </div>
         </div>
         <div class="ui-form-row">
@@ -821,6 +829,7 @@ import PaginationBar from './PaginationBar.vue'
 import ActionIconButton from './ActionIconButton.vue'
 import SortableTh from './SortableTh.vue'
 import TableFilterBar from './TableFilterBar.vue'
+import SearchableSelect from './SearchableSelect.vue'
 import { filterItems, sortItems, toggleSort } from '../utils/tableSort'
 
 const props = defineProps({
@@ -835,6 +844,25 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['notify', 'updated'])
+
+const sourceQuickFilters = [
+  { value: 'ALL', label: '전체' },
+  { value: 'Linux', label: 'Linux' },
+  { value: 'Windows', label: 'Windows' },
+  { value: 'NO_AGENT', label: 'Agent 미설치' },
+]
+
+const sourceSelectOptions = computed(() =>
+  (props.sources || []).map(s => ({
+    value: s.id,
+    label: s.hostname,
+    sublabel: `${s.address || '-'} · ${s.os_type} · ${s.connection_method || '-'} · ${s.id}`,
+    badge: s.os_type,
+    badgeClass: s.os_type === 'Windows' ? 'badge-purple' : 'badge-info',
+    groups: [s.os_type, !s.agent_id ? 'NO_AGENT' : 'HAS_AGENT'].filter(Boolean),
+    searchText: `${s.hostname || ''} ${s.address || ''} ${s.os_type || ''} ${s.connection_method || ''} ${s.id || ''}`,
+  }))
+)
 
 const PAGE_SIZE = 15
 const agents = ref([])

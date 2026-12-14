@@ -1061,6 +1061,8 @@ label {
 
 .step-box > div:first-child {
   color: var(--s-cnt-title-color) !important;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .step-box.COMPLETED {
@@ -1086,6 +1088,47 @@ label {
   border-left-color: var(--step-off-color);
   background: var(--box-bg-color);
   opacity: 0.78;
+}
+
+/* Dark (Black) Theme Step Pipeline Overrides */
+[data-theme="black"] .step-box {
+  background: var(--sub-surface);
+  border-color: var(--default-border-card-color);
+  border-left-color: var(--default-border-color);
+  color: #cbd5e1;
+}
+
+[data-theme="black"] .step-box.COMPLETED {
+  border-color: rgba(16, 185, 129, 0.36);
+  border-left-color: #10b981;
+  background: rgba(16, 185, 129, 0.12);
+}
+
+[data-theme="black"] .step-box.COMPLETED > div:first-child {
+  color: #6ee7b7 !important;
+}
+
+[data-theme="black"] .step-box.RUNNING {
+  border-color: rgba(237, 137, 63, 0.55);
+  border-left-color: var(--step-on-color);
+  background: rgba(227, 125, 39, 0.14);
+}
+
+[data-theme="black"] .step-box.FAILED {
+  border-color: rgba(255, 94, 82, 0.42);
+  border-left-color: var(--alert-danger-color);
+  background: rgba(255, 94, 82, 0.13);
+}
+
+[data-theme="black"] .step-box.FAILED > div:first-child {
+  color: #ff857b !important;
+}
+
+[data-theme="black"] .step-box.SKIPPED {
+  border-color: var(--default-border-card-color);
+  border-left-color: var(--sub-gray-line);
+  background: var(--sub-surface);
+  opacity: 0.72;
 }
 
 .live-transfer-panel {
@@ -1469,6 +1512,12 @@ code {
   background: var(--krds-color-light-danger-5);
   color: var(--krds-color-light-danger-50);
   border: 1px solid var(--krds-color-light-danger-50);
+}
+
+[data-theme="black"] .krds-alert-danger {
+  background: rgba(255, 94, 82, 0.14);
+  color: #ff857b;
+  border-color: rgba(255, 94, 82, 0.42);
 }
 
 /* User Management Helpers */

@@ -100,7 +100,67 @@ ERROR_REMEDIATION_MAP = {
     "BITLOCKER_VOLUME_BLOCKED": "BitLocker가 활성화된 볼륨은 온라인 캡처가 차단됩니다. BitLocker 일시 해제/복호화 후 재시도하세요.",
     "VSS_WRITER_ERROR": "Windows 원본 서버에서 'vssadmin list writers'로 오류 Writer를 확인하고, 해당 서비스(VSS, CryptSvc, Winmgmt, WSearch 등)를 재시작하거나 마이그레이션 계획에서 Crash-consistent 폴백을 허용한 뒤 재시도하세요.",
     "CBT_NOT_SUPPORTED": "원본에 Native CBT가 없습니다. Go Native Agent를 배포하거나 Plan의 replication_mode를 hash_delta / optional로 전환하세요.",
+    "ADAPTATION_INPUT_MISSING": "Staging 세대 이미지 파일(.raw/.vhdx)을 찾을 수 없습니다. Retry를 실행하면 누락된 초기 복제 세대를 자동 복구하거나 Checkpoint에서 이어서 진행합니다.",
 }
+
+
+def _infer_disk_image_format(path_str: str) -> str:
+    lower = (path_str or "").lower()
+    if lower.endswith(".vhdx"):
+        return "vhdx"
+    if lower.endswith(".vhd"):
+        return "vpc"
+    if lower.endswith(".qcow2"):
+        return "qcow2"
+    return "raw"
+
+
+def _resolve_existing_staged_generation(db: Session, job_id: str, disk_id: str) -> tuple[Optional[str], str, int]:
+    """
+    Resolve an existing staged generation image (.vhdx or .raw, gen2 -> gen1) for resume/retry.
+    Checks:
+      1. Latest VERIFIED Checkpoint.destination_id on disk
+      2. Immutable generation files in generations/ (000002.vhdx, 000002.raw, 000001.vhdx, 000001.raw)
+      3. 000001.manifest.json file_path
+    """
+    dirs = ensure_disk_staging_dirs(job_id, disk_id)
+    latest_chk = (
+        db.query(Checkpoint)
+        .filter(
+            Checkpoint.job_id == job_id,
+            Checkpoint.disk_id == disk_id,
+            Checkpoint.verification_status == "VERIFIED",
+        )
+        .order_by(Checkpoint.committed_at.desc())
+        .first()
+    )
+    if latest_chk and latest_chk.destination_id and os.path.exists(latest_chk.destination_id):
+        resolved_path = latest_chk.destination_id
+        resolved_gen = 2 if "000002" in Path(resolved_path).name else 1
+        return resolved_path, _infer_disk_image_format(resolved_path), resolved_gen
+
+    for gen_num, fname in (
+        (2, "000002.vhdx"),
+        (2, "000002.raw"),
+        (1, "000001.vhdx"),
+        (1, "000001.raw"),
+    ):
+        cand = dirs["generations"] / fname
+        if cand.exists():
+            resolved_path = str(cand)
+            return resolved_path, _infer_disk_image_format(resolved_path), gen_num
+
+    manifest_cand = dirs["generations"] / "000001.manifest.json"
+    if manifest_cand.exists():
+        try:
+            m_info = json.loads(manifest_cand.read_text(encoding="utf-8"))
+            m_fp = str(m_info.get("file_path") or "")
+            if m_fp and os.path.exists(m_fp):
+                return m_fp, _infer_disk_image_format(m_fp), 1
+        except Exception:
+            pass
+
+    return None, "raw", 1
 
 
 def get_error_remediation(error_code: str) -> str:
@@ -771,16 +831,40 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
         staged_source_formats: Dict[str, str] = {}
         disk_generations: Dict[str, int] = {}
         for dsk in internal_disks:
-            dirs = ensure_disk_staging_dirs(job.id, dsk.id)
-            gen1_path = dirs["generations"] / "000001.raw"
-            if gen1_path.exists():
-                staged_raw_paths[dsk.id] = str(gen1_path)
+            resolved_path, resolved_fmt, resolved_gen = _resolve_existing_staged_generation(db, job.id, dsk.id)
+            if resolved_path:
+                staged_raw_paths[dsk.id] = resolved_path
+                staged_source_formats[dsk.id] = resolved_fmt
+                disk_generations[dsk.id] = resolved_gen
             else:
                 staged_raw_paths[dsk.id] = os.path.join(settings.staging_storage_path, job.id, f"{dsk.id}.raw")
-            staged_source_formats[dsk.id] = "raw"
-            disk_generations[dsk.id] = 1
+                staged_source_formats[dsk.id] = "raw"
+                disk_generations[dsk.id] = 1
 
-        if not step4 or step4.status != "COMPLETED":
+        step_test_adapt_pre = db.query(JobStep).filter(
+            JobStep.job_id == job.id,
+            JobStep.step_type == JobStepType.TEST_ADAPTATION.value,
+        ).first()
+        missing_staged_for_adapt = (
+            step4 is not None
+            and step4.status == "COMPLETED"
+            and (not step_test_adapt_pre or step_test_adapt_pre.status != "COMPLETED")
+            and any(not os.path.exists(staged_raw_paths[dsk.id]) for dsk in internal_disks)
+        )
+        if missing_staged_for_adapt:
+            record_job_log(
+                db,
+                job_id=job.id,
+                step_id=JobStepType.INITIAL_COPY.value,
+                source_id=source.id,
+                component="replication-engine",
+                event_code="STAGING_IMAGE_MISSING_RECOPY",
+                level="WARN",
+                message="INITIAL_COPY was marked COMPLETED but staged generation image is missing on disk; re-running INITIAL_COPY to rebuild staging image.",
+                trace_id=job.trace_id,
+            )
+
+        if not step4 or step4.status != "COMPLETED" or missing_staged_for_adapt:
             _set_step_status(db, job, JobStepType.INITIAL_COPY.value, "RUNNING", 0.0, "Online initial full copy from stable snapshot into immutable generation 1")
             total_initial_bytes = 0
             disk_count = max(1, len(internal_disks))
