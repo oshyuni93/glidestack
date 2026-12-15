@@ -8,7 +8,7 @@
             <stop offset="55%" stop-color="#1e6ecf" />
             <stop offset="100%" stop-color="#0d4699" />
           </linearGradient>
-          <linearGradient :id="`gs-glide-${uid}`" x1="10" y1="18" x2="31" y2="23" gradientUnits="userSpaceOnUse">
+          <linearGradient :id="`gs-glide-${uid}`" x1="14" y1="14" x2="26" y2="30" gradientUnits="userSpaceOnUse">
             <stop offset="0%" stop-color="#7dd3fc" />
             <stop offset="100%" stop-color="#2ee6c5" />
           </linearGradient>
@@ -21,25 +21,36 @@
           :stroke="variant === 'sidebar' ? 'rgba(255, 255, 255, 0.28)' : 'none'"
           stroke-width="1.2"
         />
+        <!-- Glide Trail -->
         <path
-          d="M11.5 11.2h16.8c1.1 0 1.7 1.3.9 2.1l-2.6 2.7H10.2c-.8 0-1.4-.6-1.4-1.4v-1.2c0-1.2 1.2-2.2 2.7-2.2Z"
+          d="M8.6 30.2 L13.2 26.0"
+          :stroke="variant === 'sidebar' ? '#ffffff' : `url(#gs-glide-${uid})`"
+          :stroke-opacity="variant === 'sidebar' ? '0.58' : '0.85'"
+          stroke-width="2"
+          stroke-linecap="round"
+        />
+        <!-- Paper Airplane: Upper Wing -->
+        <path
+          d="M32.4 8.8 L7.2 17.6 L16.2 21.2 Z"
           fill="#ffffff"
         />
+        <!-- Paper Airplane: Center Fold -->
         <path
-          d="M14.2 17.8h15.6c1 0 1.6 1.2.9 2l-2.5 2.7H12.8c-.8 0-1.4-.6-1.4-1.4v-1.2c0-1.2 1.2-2.1 2.8-2.1Z"
+          d="M32.4 8.8 L16.2 21.2 L17.2 29.6 L20.0 24.4 Z"
           :fill="variant === 'sidebar' ? '#ffffff' : `url(#gs-glide-${uid})`"
-          :fill-opacity="variant === 'sidebar' ? '0.86' : '1'"
+          :fill-opacity="variant === 'sidebar' ? '0.68' : '1'"
         />
+        <!-- Paper Airplane: Keel Depth Fold -->
         <path
-          d="M10.2 24.4h14.8c1.1 0 1.7 1.3.9 2.1l-2.5 2.6H10.2c-.8 0-1.4-.6-1.4-1.4v-1.9c0-.8.6-1.4 1.4-1.4Z"
-          fill="#ffffff"
-          :fill-opacity="variant === 'sidebar' ? '0.68' : '0.92'"
+          d="M17.2 29.6 L22.2 26.4 L20.0 24.4 Z"
+          :fill="variant === 'sidebar' ? '#ffffff' : '#0ea5e9'"
+          :fill-opacity="variant === 'sidebar' ? '0.42' : '0.72'"
         />
-        <circle
-          cx="29.4"
-          cy="26.8"
-          r="2.2"
-          :fill="variant === 'sidebar' ? '#ffffff' : '#2ee6c5'"
+        <!-- Paper Airplane: Lower Right Wing -->
+        <path
+          d="M32.4 8.8 L20.0 24.4 L26.8 30.6 Z"
+          fill="#ffffff"
+          :fill-opacity="variant === 'sidebar' ? '0.92' : '0.94'"
         />
       </svg>
     </span>
