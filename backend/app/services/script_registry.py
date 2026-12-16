@@ -474,6 +474,14 @@ function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$ou
         return [PSCustomObject]@{ ok = $false; stalled = $true; stalled_after_create = $true; last_size = $lastSize; exit_code = -998; win_title = $winTitle; args = ($argList -join ' ') }
       }
     }
+    if (-not $created -and $waited -ge 20) {
+      $earlyTitle = ''
+      try { $proc.Refresh(); $earlyTitle = [string]$proc.MainWindowTitle } catch {}
+      if ($earlyTitle -ceq 'Disk2Vhd') {
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        return [PSCustomObject]@{ ok = $false; stalled = $true; stalled_after_create = $false; last_size = [int64]0; exit_code = -997; win_title = $earlyTitle; args = ($argList -join ' ') }
+      }
+    }
     if (-not $created -and $waited -ge $stallTimeoutSec) {
       $winTitle = ''
       try { $proc.Refresh(); $winTitle = [string]$proc.MainWindowTitle } catch {}
@@ -566,6 +574,13 @@ try {
       $fallbackTokens = & $mountBootParts $explicitLetters
       $res = Invoke-Disk2vhdAttempt $fallbackTokens $targetPath $targetDir $stemName 180 900
     }
+  }
+
+  # Automatic fallback #2: if VSS-based Disk2vhd stalled/failed (e.g. Disk2vhd 2.02 single-volume Usage popup
+  # or VSS snapshot error on data disks), retry with '-c' (direct volume copy without VSS).
+  if (-not $res.ok -and ($volTokens -notcontains '-c')) {
+    $directTokens = @('-c') + $volTokens
+    $res = Invoke-Disk2vhdAttempt $directTokens $targetPath $targetDir $stemName 180 900
   }
 
   if (-not $res.ok) {

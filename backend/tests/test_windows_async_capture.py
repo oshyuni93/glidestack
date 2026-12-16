@@ -387,11 +387,13 @@ def test_disk2vhd_capture_script_omits_unsupported_accepteula_flag():
     capture_script = reg_by_key["windows_disk2vhd_capture"]
     assert "-accepteula" not in capture_script
     assert "EulaAccepted" in capture_script
+    assert "$directTokens = @('-c') + $volTokens" in capture_script
 
     rep_src = Path(__file__).resolve().parents[1] / "app" / "worker" / "adapters" / "windows" / "replication.py"
     rep_text = rep_src.read_text(encoding="utf-8")
     assert "@('-accepteula')" not in rep_text
     assert "EulaAccepted" in rep_text
+    assert "$directTokens = @('-c') + $volTokens" in rep_text
 
 
 
