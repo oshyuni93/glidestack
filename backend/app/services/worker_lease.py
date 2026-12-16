@@ -36,16 +36,113 @@ def get_staging_directory_used_bytes(root_path: Optional[str] = None) -> int:
 
 
 def cleanup_job_staging_directory(job_id: str, root_path: Optional[str] = None) -> int:
-    """Safely remove a completed/cancelled job's local staging directory and return freed bytes."""
+    """Safely remove a completed/cancelled job's local staging & quarantine directories and return freed bytes."""
     if not job_id or "/" in job_id or "\\" in job_id or job_id in (".", ".."):
         return 0
     base = os.path.realpath(root_path or settings.staging_storage_path)
-    target = os.path.realpath(os.path.join(base, job_id))
-    if not target.startswith(base + os.sep) or not os.path.isdir(target):
-        return 0
-    freed = get_staging_directory_used_bytes(target)
-    shutil.rmtree(target, ignore_errors=True)
+    freed = 0
+    for rel_parts in ((job_id,), ("quarantine", job_id)):
+        target = os.path.realpath(os.path.join(base, *rel_parts))
+        if target.startswith(base + os.sep) and os.path.isdir(target):
+            freed += get_staging_directory_used_bytes(target)
+            shutil.rmtree(target, ignore_errors=True)
     return freed
+
+
+def reclaim_job_retry_staging_resources(
+    job_id: str,
+    root_path: Optional[str] = None,
+    prune_superseded_gen1: bool = True,
+) -> Dict[str, Any]:
+    """
+    Safely reclaim wasted staging space for a job before retry:
+      1. Remove quarantine/<job_id>/ artifacts from previous failed attempts.
+      2. Remove abandoned temp/partial files (*.tmp.qcow2, *.snapshot.tmp, *.partial, *.partial.raw, *.partial.vhdx).
+      3. When prune_superseded_gen1=True and a committed non-empty generation 2 image
+         (000002.vhdx or 000002.raw) exists for a disk, remove the superseded 000001.* image.
+    Never removes active checkpoints, committed latest generation images, or work/test outputs.
+    """
+    result: Dict[str, Any] = {
+        "total_freed_bytes": 0,
+        "quarantine_freed_bytes": 0,
+        "temp_freed_bytes": 0,
+        "superseded_gen1_freed_bytes": 0,
+        "removed_files": [],
+    }
+    if not job_id or "/" in job_id or "\\" in job_id or job_id in (".", ".."):
+        return result
+
+    base = os.path.realpath(root_path or settings.staging_storage_path)
+    if not os.path.isdir(base):
+        return result
+
+    # 1. Remove quarantine/<job_id>/
+    q_dir = os.path.realpath(os.path.join(base, "quarantine", job_id))
+    if q_dir.startswith(base + os.sep) and os.path.isdir(q_dir):
+        q_bytes = get_staging_directory_used_bytes(q_dir)
+        shutil.rmtree(q_dir, ignore_errors=True)
+        result["quarantine_freed_bytes"] += q_bytes
+        result["removed_files"].append(q_dir)
+
+    job_dir = os.path.realpath(os.path.join(base, job_id))
+    if not job_dir.startswith(base + os.sep) or not os.path.isdir(job_dir):
+        result["total_freed_bytes"] = result["quarantine_freed_bytes"]
+        return result
+
+    # 2. Remove abandoned temp / partial artifacts inside <staging>/<job_id>/
+    temp_suffixes = (".tmp.qcow2", ".snapshot.tmp", ".partial", ".partial.raw", ".partial.vhdx")
+    for dirpath, _dirnames, filenames in os.walk(job_dir):
+        for fname in filenames:
+            lower = fname.lower()
+            is_temp = lower.endswith(temp_suffixes) or (
+                lower.endswith(".tmp") and os.path.basename(dirpath) in ("generations", "maps")
+            )
+            if not is_temp:
+                continue
+            fpath = os.path.join(dirpath, fname)
+            try:
+                if os.path.islink(fpath):
+                    continue
+                sz = os.path.getsize(fpath)
+                os.remove(fpath)
+                result["temp_freed_bytes"] += sz
+                result["removed_files"].append(fpath)
+            except OSError:
+                continue
+
+    # 3. Prune superseded gen1 (000001.vhdx / 000001.raw) ONLY when non-empty gen2 (000002.*) exists
+    if prune_superseded_gen1:
+        try:
+            entries = os.listdir(job_dir)
+        except OSError:
+            entries = []
+        for entry in entries:
+            gen_dir = os.path.join(job_dir, entry, "generations")
+            if not os.path.isdir(gen_dir):
+                continue
+            has_gen2 = any(
+                os.path.isfile(os.path.join(gen_dir, g2)) and os.path.getsize(os.path.join(gen_dir, g2)) > 0
+                for g2 in ("000002.vhdx", "000002.raw")
+            )
+            if not has_gen2:
+                continue
+            for g1 in ("000001.vhdx", "000001.raw"):
+                g1_path = os.path.join(gen_dir, g1)
+                if os.path.isfile(g1_path) and not os.path.islink(g1_path):
+                    try:
+                        sz = os.path.getsize(g1_path)
+                        os.remove(g1_path)
+                        result["superseded_gen1_freed_bytes"] += sz
+                        result["removed_files"].append(g1_path)
+                    except OSError:
+                        continue
+
+    result["total_freed_bytes"] = (
+        result["quarantine_freed_bytes"]
+        + result["temp_freed_bytes"]
+        + result["superseded_gen1_freed_bytes"]
+    )
+    return result
 
 
 def _read_host_resource_usage() -> Dict[str, Any]:

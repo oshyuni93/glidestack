@@ -396,5 +396,54 @@ def test_disk2vhd_capture_script_omits_unsupported_accepteula_flag():
     assert "$directTokens = @('-c') + $volTokens" in rep_text
 
 
+def test_reclaim_job_retry_staging_resources(tmp_path):
+    """Verify retry reclamation frees quarantine, temp/partial files, and superseded gen1 only when gen2 exists."""
+    from app.services.worker_lease import cleanup_job_staging_directory, reclaim_job_retry_staging_resources
+
+    job_id = "job-reclaim-01"
+    job_dir = tmp_path / job_id
+    q_dir = tmp_path / "quarantine" / job_id
+    q_dir.mkdir(parents=True)
+    (q_dir / "failed.tmp.qcow2").write_bytes(b"q" * 1000)
+
+    # Disk 1: has both gen1 and gen2 -> gen1 should be pruned, gen2 & work/test preserved
+    d1_gen = job_dir / "dsk-01" / "generations"
+    d1_work = job_dir / "dsk-01" / "work" / "test"
+    d1_gen.mkdir(parents=True)
+    d1_work.mkdir(parents=True)
+    (d1_gen / "000001.vhdx").write_bytes(b"1" * 2000)
+    (d1_gen / "000002.vhdx").write_bytes(b"2" * 2500)
+    (d1_gen / "000002.11.abcd.snapshot.tmp").write_bytes(b"s" * 500)
+    (d1_gen / "000002.vhdx.11.abcd.partial").write_bytes(b"p" * 600)
+    (d1_work / "adapted.vhdx").write_bytes(b"w" * 3000)
+    (job_dir / "job-reclaim-01-dsk-01-test-g2.qcow2.tmp.qcow2").write_bytes(b"t" * 700)
+
+    # Disk 2: ONLY has gen1 (no gen2) -> gen1 MUST be preserved
+    d2_gen = job_dir / "dsk-02" / "generations"
+    d2_gen.mkdir(parents=True)
+    (d2_gen / "000001.vhdx").write_bytes(b"1" * 1500)
+
+    res = reclaim_job_retry_staging_resources(job_id, root_path=str(tmp_path), prune_superseded_gen1=True)
+    assert res["quarantine_freed_bytes"] == 1000
+    assert res["temp_freed_bytes"] == 500 + 600 + 700
+    assert res["superseded_gen1_freed_bytes"] == 2000
+    assert res["total_freed_bytes"] == 4800
+
+    assert not q_dir.exists()
+    assert not (d1_gen / "000001.vhdx").exists()
+    assert (d1_gen / "000002.vhdx").exists()
+    assert (d1_work / "adapted.vhdx").exists()
+    assert (d2_gen / "000001.vhdx").exists()
+
+    # Verify full cleanup also removes quarantine if recreated
+    q_dir.mkdir(parents=True)
+    (q_dir / "again.tmp.qcow2").write_bytes(b"x" * 400)
+    freed_all = cleanup_job_staging_directory(job_id, root_path=str(tmp_path))
+    assert freed_all == 2500 + 3000 + 1500 + 400
+    assert not job_dir.exists()
+    assert not q_dir.exists()
+
+
+
 
 

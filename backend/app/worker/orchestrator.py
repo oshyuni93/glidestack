@@ -38,6 +38,7 @@ from app.services.audit import record_job_event, record_job_log
 from app.services.worker_lease import (
     acquire_or_renew_lease,
     cleanup_job_staging_directory,
+    reclaim_job_retry_staging_resources,
     release_lease,
     report_worker_health,
 )
@@ -656,6 +657,32 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
         source = db.query(SourceServer).filter(SourceServer.id == job.source_id).first()
         if not plan or not source:
             return {"error": "Associated MigrationPlan or SourceServer missing"}
+
+        # Automatically reclaim failed quarantine, abandoned temp/partial files, and superseded gen1 on Retry
+        if int(job.retry_count or 0) > 0:
+            reclaim_info = reclaim_job_retry_staging_resources(
+                job.id,
+                prune_superseded_gen1=bool(settings.staging_auto_cleanup_intermediates),
+            )
+            if reclaim_info["total_freed_bytes"] > 0:
+                total_gib = reclaim_info["total_freed_bytes"] / (1024 ** 3)
+                q_gib = reclaim_info["quarantine_freed_bytes"] / (1024 ** 3)
+                t_gib = reclaim_info["temp_freed_bytes"] / (1024 ** 3)
+                g1_gib = reclaim_info["superseded_gen1_freed_bytes"] / (1024 ** 3)
+                record_job_log(
+                    db,
+                    job_id=job.id,
+                    step_id=job.current_step,
+                    source_id=source.id,
+                    component="staging-reclaimer",
+                    event_code="STAGING_RETRY_RECLAIMED",
+                    message=(
+                        f"Reclaimed {total_gib:.2f} GiB before retry #{job.retry_count} "
+                        f"(quarantine={q_gib:.2f} GiB, temp={t_gib:.2f} GiB, superseded_gen1={g1_gib:.2f} GiB)."
+                    ),
+                    trace_id=job.trace_id,
+                )
+                db.commit()
 
         conn_info = _build_source_connection_info(db, source)
         adapter = get_capture_adapter(source.os_type)
@@ -1350,6 +1377,16 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
                         trace_id=job.trace_id,
                     )
                     db.commit()
+                    if (
+                        settings.staging_auto_cleanup_intermediates
+                        and disk_generations.get(dsk.id) == 2
+                        and base_path.exists()
+                        and str(base_path) != staged_raw_paths.get(dsk.id)
+                    ):
+                        try:
+                            base_path.unlink()
+                        except OSError:
+                            pass
                 try:
                     db.refresh(job)
                 except Exception:
