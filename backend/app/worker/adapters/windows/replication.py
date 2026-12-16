@@ -609,7 +609,9 @@ function Find-Disk2vhdOutput([string]$dirPath, [string]$exactPath, [string]$pref
 function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$outDir, [string]$prefix, [int]$stallTimeoutSec, [int]$growthStallTimeoutSec = 900) {
   Get-ChildItem -Path $outDir -Filter "${prefix}*.vhdx" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
   Remove-Item -Path $outFile -Force -ErrorAction SilentlyContinue
-  $argList = @('-accepteula') + $tokens + @($outFile)
+  # EULA is accepted via HKCU:\Software\Sysinternals\Disk2vhd\EulaAccepted=1 above;
+  # Disk2vhd CLI only accepts [-c] [-h] <drives|*> <vhdfile> and pops up a Usage dialog if an EULA flag is passed.
+  $argList = @($tokens) + @($outFile)
   $proc = Start-Process -FilePath '{disk2vhd_exe}' -ArgumentList $argList -PassThru -NoNewWindow
   $null = $proc.Handle
   $waited = 0

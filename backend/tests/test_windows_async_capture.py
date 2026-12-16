@@ -378,4 +378,21 @@ def test_resolve_existing_staged_generation_supports_windows_vhdx_and_gen2(tmp_p
     assert _infer_disk_image_format("000001.vhdx") == "vhdx"
 
 
+def test_disk2vhd_capture_script_omits_unsupported_accepteula_flag():
+    """Verify Disk2vhd uses HKCU EulaAccepted registry key and does NOT pass -accepteula CLI arg (which triggers Usage dialog)."""
+    from pathlib import Path
+    from app.services.script_registry import DEFAULT_AUTOMATION_SCRIPTS
+
+    reg_by_key = {s["script_key"]: s["content"] for s in DEFAULT_AUTOMATION_SCRIPTS}
+    capture_script = reg_by_key["windows_disk2vhd_capture"]
+    assert "-accepteula" not in capture_script
+    assert "EulaAccepted" in capture_script
+
+    rep_src = Path(__file__).resolve().parents[1] / "app" / "worker" / "adapters" / "windows" / "replication.py"
+    rep_text = rep_src.read_text(encoding="utf-8")
+    assert "@('-accepteula')" not in rep_text
+    assert "EulaAccepted" in rep_text
+
+
+
 
