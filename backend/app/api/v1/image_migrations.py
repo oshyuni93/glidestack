@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.core.auth import (
+from app.core.security import (
     ROLE_ADMIN,
     ROLE_MIGRATION_OPERATOR,
     CurrentUserContext,
