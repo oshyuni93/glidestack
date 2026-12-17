@@ -499,6 +499,8 @@ def get_runtime_settings(
         "windows_staging_smb_local_path": settings.windows_staging_smb_local_path,
         "windows_staging_smb_username": settings.windows_staging_smb_username,
         "windows_staging_smb_password_configured": bool(settings.windows_staging_smb_password),
+        "windows_powershell_policy_mode": settings.windows_powershell_policy_mode,
+        "windows_powershell_poc_bypass_approved": settings.windows_powershell_poc_bypass_approved,
         "prd_version": "PRD v1.2 / Detailed Design v1.1",
         "airgapped_mode": True,
     }
@@ -567,6 +569,12 @@ def update_runtime_settings(
         updates["windows_staging_smb_password"] = ""
     elif req.windows_staging_smb_password is not None and req.windows_staging_smb_password != "":
         updates["windows_staging_smb_password"] = req.windows_staging_smb_password
+    if req.windows_powershell_policy_mode is not None:
+        ps_mode = req.windows_powershell_policy_mode.strip().lower()
+        if ps_mode in ("strict", "poc_bypass"):
+            updates["windows_powershell_policy_mode"] = ps_mode
+    if req.windows_powershell_poc_bypass_approved is not None:
+        updates["windows_powershell_poc_bypass_approved"] = bool(req.windows_powershell_poc_bypass_approved)
 
     save_runtime_settings_to_db(db, updates, updated_by=user.username)
 

@@ -150,9 +150,15 @@ v1.2 스키마에 다음 테이블 및 설정 키가 추가되었다:
 - LVM 서버는 LV Snapshot 생성 및 COW 감시, Non-LVM 서버(`FS_FREEZE`)는 `sync` + 비루트 `fsfreeze` 후 원시 블록 SSH 스트리밍 복제를 수행한다.
 - **Sparse 블록 최적화 (v1.3 신설)**: SSH 스트림 수신 루프에서 `if any(chunk): out_f.write(chunk)` / `else: out_f.seek(len(chunk), os.SEEK_CUR)`를 수행하고 전송 완료 시 `out_f.truncate(bytes_written)`로 논리 크기를 맞춘다. SHA-256은 논리 전체 바이트 기준으로 계산해 무결성을 유지하면서 Staging 물리 디스크 점유를 크게 절감한다.
 
-### 7.2 Windows WinRM 클라이언트 (`backend/app/worker/adapters/windows/winrm_client.py`)
-- 포트 `5985` 또는 `*5985`(예: `15985`) 자동 `http://` 선택 + HTTPS→HTTP 폴백.
-- 2,200자 초과 PowerShell 스크립트는 인메모리 GZip+Base64 압축 래퍼(`IO.Compression.GZipStream`)로 실행하며, 2,500자 초과 대형 스크립트는 청크 임시 `.ps1` 업로드·실행·삭제 폴백으로 8,191자 명령줄 한계를 극복한다.
+### 7.2 Windows WinRM 공통 PowerShell Executor (`backend/app/worker/adapters/windows/winrm_client.py`)
+- **포트·전송·계정 호환**: 포트 `5985` / `*5985`(예: `15985`) 자동 `http://` 선택 + NTLM `message_encryption="auto"` 적용, `5986` HTTPS + HTTPS→HTTP 폴백, `LocalAccount`/`Domain`/`MicrosoftAccount` 지원, UTF-8 + CP949 디코딩으로 한글 호스트명/오류 메시지 보존.
+- **공통 실행기 (`WindowsPowerShellExecutor`)**: Connection Test, Discovery, Precheck, VSS Snapshot, Disk Inventory, Replication(`replication.py` 비동기 러너 포함), Agent 배포 및 Cleanup 전 구간이 공통 Executor(`run_powershell`, `build_powershell_file_command`)를 사용한다.
+- **실행 정책 준수 및 임시 PS1 안전 실행**:
+  - 대형 스크립트는 기존 Base64 청크 전송 및 임시 `.b64`/`.ps1`(한글 호환 UTF-8 BOM 포함) 생성 방식을 유지하되, 기존 `& $s` 직접 호출을 **`& powershell.exe -NoLogo -NoProfile -NonInteractive [-ExecutionPolicy Bypass] -File $s`**로 교체하였다.
+  - 운영 기본 모드(`WINDOWS_POWERSHELL_POLICY_MODE=strict`, `WINDOWS_POWERSHELL_POC_BYPASS_APPROVED=false`)에서는 조직의 Execution Policy(`Restricted`/`RemoteSigned`/`AllSigned`/`MachinePolicy`/`UserPolicy`)와 서명된 스크립트를 그대로 준수한다.
+  - 명시적으로 승인된 PoC 모드(`strict`가 아닌 `poc_bypass` **AND** `WINDOWS_POWERSHELL_POC_BYPASS_APPROVED=true`)에서만 프로세스 범위 `-ExecutionPolicy Bypass`를 적용하며, `LocalMachine`/`CurrentUser` 정책 변경(`Set-ExecutionPolicy`)이나 `MachinePolicy`/`UserPolicy`/`AppLocker`/`WDAC` 해제는 일체 수행하지 않는다.
+  - `$LASTEXITCODE`를 정확히 캡처해 `exit $exitCode`로 반환하고, `finally` 블록(및 청크 업로드 예외 핸들러)에서 성공/실패와 무관하게 임시 `.b64`/`.ps1` 파일을 반드시 삭제한다.
+  - `PSSecurityException` / `UnauthorizedAccess` / `AppLocker` / `WDAC` / `ConstrainedLanguage` 발생 시 **`SOURCE_POWERSHELL_POLICY_BLOCKED` (Non-Retryable)**로 분류한다.
 
 ### 7.3 Windows VSS Writer 건강도 판정 고도화 (`backend/app/worker/adapters/windows/vss.py`)
 - **`is_vss_writer_healthy(writer)` 신설**:
@@ -236,6 +242,7 @@ v1.2 스키마에 다음 테이블 및 설정 키가 추가되었다:
 | `IMAGE_IMPORT_FAILED (rc=28)` | 대용량 업로드 타임아웃(기본 2시간+ 동적 확장). 재시도 시 `UploadFailed` 이미지 자동 삭제·재생성 후 Step 8부터 재개 |
 | `RESOURCE_OWNERSHIP_CONFLICT` | 자동 삭제 금지, UI에서 `delete_conflicting` 또는 `rename_and_resume` 승인 해소 |
 | `SNAPSHOT_OVERFLOW` / `BITLOCKER_VOLUME_BLOCKED` | 비재시도(`retryable=False`), 원인 해소 후 재실행 |
+| `SOURCE_POWERSHELL_POLICY_BLOCKED` | 비재시도(`retryable=False`). 원본 Windows 실행 정책(`Restricted`/`AllSigned`/GPO/AppLocker/WDAC)에 의한 차단. 운영 환경은 서명된 스크립트 적용, 승인된 PoC 환경은 `WINDOWS_POWERSHELL_POLICY_MODE=poc_bypass` + `WINDOWS_POWERSHELL_POC_BYPASS_APPROVED=true` 설정 |
 | `SOURCE_FENCE_UNKNOWN` | Split-brain 방지 위해 대상 운영 기동 차단 |
 
 ## 13. 폐쇄망 / 다중 환경 Docker 빌드·배포 절차
@@ -278,12 +285,15 @@ docker compose up -d --no-build --force-recreate --no-deps p2v-frontend p2v-api 
 | `WINDOWS_STAGING_SMB_LOCAL_PATH` | `""` | Worker 컨테이너 내 SMB 공유 마운트 경로 (예: `/var/lib/p2v/staging/smb`) |
 | `WINDOWS_STAGING_SMB_USERNAME` | `""` | SMB 공유 접속 계정 (선택) |
 | `WINDOWS_STAGING_SMB_PASSWORD` | `""` | SMB 공유 접속 비밀번호 (DB 저장 시 AES-256-GCM 암호화) |
+| `WINDOWS_POWERSHELL_POLICY_MODE` | `strict` | Windows PowerShell 실행 정책 모드 (`strict`: 조직 정책/서명 스크립트 준수, `poc_bypass`: 승인된 PoC 프로세스 범위 Bypass) |
+| `WINDOWS_POWERSHELL_POC_BYPASS_APPROVED` | `false` | `poc_bypass` 모드 명시적 승인 플래그 (`true`와 `poc_bypass` 동시 충족 시에만 `-ExecutionPolicy Bypass` 적용) |
 
 ## 14. 검증 및 품질 게이트
 
 - **단위/통합 테스트 (`backend/tests/`)**:
   - `test_agentless_mvp.py`: Windows VSS `[5] Waiting for completion / No error` 정상 통과 및 비정상 `last_error` 차단 검증, Disk2vhd 자동 배포·SMB/병렬 GZip 전송·부트 파티션 캡처, Linux Sparse 스트리밍, `qemu-img convert -c` 압축 검증, 다단계 실시간 진척율 콜백, Direct 1-Pass / 2-Stage Cutover, `PATCH /sources/{id}` 등.
   - `test_runtime_settings_persistence.py`: 다중 `InfinitystackEndpoint` CRUD·기본 승격·삭제 보호, `qcow2_compression_enabled`/`staging_auto_cleanup_intermediates`/`windows_staging_smb_*` DB 영속화 및 SMB 비밀번호 AES-256-GCM 암호화·초기화 검증.
+  - `test_windows_powershell_executor.py`: `WindowsPowerShellExecutor`의 `strict` vs 승인된 `poc_bypass` 정책, `Restricted`/`AllSigned`/GPO/AppLocker/WDAC `SOURCE_POWERSHELL_POLICY_BLOCKED` Non-Retryable 분류, `& $s` 제거 및 `-NoLogo -NoProfile -NonInteractive -File $s` 실행, 성공/실패 임시 `.b64`/`.ps1` 삭제, 종료 코드 전달, 한글 CP949/UTF-8 BOM, HTTP 5985 NTLM 암호화/HTTPS 5986, MicrosoftAccount/LocalAccount, VSS 회귀 테스트 검증.
   - `test_prd_v12_design_v11.py`, `test_p2v_platform.py`: RBAC, Idempotency, Outbox, Guest Adaptation(NIC 6종 포함), 소유권 충돌 해소 등.
 - **접근성 및 UI 표준 감사**: `python3 .agents/skills/krds-a11y-audit/scripts/check_krds.py frontend` → `ERRORS: 0`, SysMaster UI Standard v3.0 준수.
 

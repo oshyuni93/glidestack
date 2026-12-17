@@ -83,6 +83,7 @@ NON_RETRYABLE_ERROR_CODES = {
     "CBT_NOT_SUPPORTED",
     "RESOURCE_OWNERSHIP_CONFLICT",
     "SOURCE_FENCE_UNKNOWN",
+    "SOURCE_POWERSHELL_POLICY_BLOCKED",
 }
 
 ERROR_REMEDIATION_MAP = {
@@ -102,6 +103,7 @@ ERROR_REMEDIATION_MAP = {
     "VSS_WRITER_ERROR": "Windows 원본 서버에서 'vssadmin list writers'로 오류 Writer를 확인하고, 해당 서비스(VSS, CryptSvc, Winmgmt, WSearch 등)를 재시작하거나 마이그레이션 계획에서 Crash-consistent 폴백을 허용한 뒤 재시도하세요.",
     "CBT_NOT_SUPPORTED": "원본에 Native CBT가 없습니다. Go Native Agent를 배포하거나 Plan의 replication_mode를 hash_delta / optional로 전환하세요.",
     "ADAPTATION_INPUT_MISSING": "Staging 세대 이미지 파일(.raw/.vhdx)을 찾을 수 없습니다. Retry를 실행하면 누락된 초기 복제 세대를 자동 복구하거나 Checkpoint에서 이어서 진행합니다.",
+    "SOURCE_POWERSHELL_POLICY_BLOCKED": "원본 Windows의 PowerShell 실행 정책(Restricted/AllSigned/GPO/AppLocker/WDAC)에 의해 스크립트 실행이 차단되었습니다. 운영 환경에서는 조직 인증서로 서명된 PowerShell 스크립트를 적용하거나, 승인된 PoC 환경에 한해 WINDOWS_POWERSHELL_POLICY_MODE=poc_bypass 및 WINDOWS_POWERSHELL_POC_BYPASS_APPROVED=true를 설정하세요.",
 }
 
 

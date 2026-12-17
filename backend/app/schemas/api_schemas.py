@@ -262,6 +262,8 @@ class RuntimeSettingsUpdateRequest(BaseModel):
     windows_staging_smb_username: Optional[str] = None
     windows_staging_smb_password: Optional[str] = None
     clear_windows_smb_password: Optional[bool] = False
+    windows_powershell_policy_mode: Optional[str] = None
+    windows_powershell_poc_bypass_approved: Optional[bool] = None
 
 
 class InfinitystackEndpointCreateRequest(BaseModel):

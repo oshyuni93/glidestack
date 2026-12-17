@@ -62,6 +62,13 @@ class Settings(BaseModel):
     windows_staging_smb_local_path: str = os.getenv("WINDOWS_STAGING_SMB_LOCAL_PATH", "")
     windows_staging_smb_username: str = os.getenv("WINDOWS_STAGING_SMB_USERNAME", "")
     windows_staging_smb_password: str = os.getenv("WINDOWS_STAGING_SMB_PASSWORD", "")
+    # Windows PowerShell Execution Policy compliance (strict by default; poc_bypass requires explicit approval)
+    windows_powershell_policy_mode: str = os.getenv(
+        "WINDOWS_POWERSHELL_POLICY_MODE", "strict"
+    )  # strict (honor org policy / signed scripts) | poc_bypass (process-scoped Bypass only when explicitly approved)
+    windows_powershell_poc_bypass_approved: bool = (
+        os.getenv("WINDOWS_POWERSHELL_POC_BYPASS_APPROVED", "false").lower() == "true"
+    )
 
     # Staging space optimization policies (QCOW2 compression & intermediate artifact cleanup)
     qcow2_compression_enabled: bool = (

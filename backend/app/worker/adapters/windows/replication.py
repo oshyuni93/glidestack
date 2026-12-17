@@ -12,7 +12,11 @@ from typing import Any, Dict, List, Optional
 
 from app.core.config import settings
 from app.services.script_registry import get_active_script, render_script_template
-from app.worker.adapters.windows.winrm_client import open_winrm_session, run_powershell
+from app.worker.adapters.windows.winrm_client import (
+    build_powershell_file_command,
+    open_winrm_session,
+    run_powershell,
+)
 
 
 def ensure_remote_disk2vhd(
@@ -306,7 +310,7 @@ def _run_windows_capture_async_with_polling(
         f"$runnerBody = $runnerBody.Replace('__SCRIPT_FILE__', $scriptFile.Replace(\"'\", \"''\")).Replace('__STATUS_FILE__', $statusFile.Replace(\"'\", \"''\"))\n"
         f"[IO.File]::WriteAllText($runnerFile, $runnerBody, (New-Object Text.UTF8Encoding($false)))\n"
         f"(@{{ state = 'starting'; target_dir = '{safe_target_dir}'; target_path = '{safe_target_path}'; stem_name = '{stem_name}'; bytes_written = [int64]0 }} | ConvertTo-Json -Compress) | Set-Content -Path $statusFile -Encoding UTF8\n"
-        f"$cmdLine = \"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `\"$runnerFile`\"\"\n"
+        f"$cmdLine = \"{build_powershell_file_command('`\"$runnerFile`\"')}\"\n"
         f"$procRes = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = $cmdLine }}\n"
         f"if ([int]$procRes.ReturnValue -ne 0 -or -not $procRes.ProcessId) {{\n"
         f"  throw \"Failed to launch detached capture process via Win32_Process.Create (ReturnValue=$($procRes.ReturnValue))\"\n"

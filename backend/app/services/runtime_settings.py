@@ -33,6 +33,8 @@ PERSISTED_SETTING_KEYS = {
     "windows_staging_smb_local_path",
     "windows_staging_smb_username",
     "windows_staging_smb_password",
+    "windows_powershell_policy_mode",
+    "windows_powershell_poc_bypass_approved",
 }
 
 SECRET_SETTING_KEYS = {
