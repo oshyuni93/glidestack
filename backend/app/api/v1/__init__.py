@@ -10,6 +10,8 @@ from app.api.v1.scripts import router as scripts_router
 from app.api.v1.agents import router as agents_router
 from app.api.v1.adaptations import router as adaptations_router
 from app.api.v1.image_migrations import router as image_migrations_router
+from app.api.v1.mapping_profiles import router as mapping_profiles_router
+from app.api.v1.protection_groups import router as protection_groups_router
 
 api_v1_router = APIRouter(prefix="/api/v1")
 api_v1_router.include_router(sources_router)
@@ -23,4 +25,6 @@ api_v1_router.include_router(scripts_router)
 api_v1_router.include_router(agents_router)
 api_v1_router.include_router(adaptations_router)
 api_v1_router.include_router(image_migrations_router)
+api_v1_router.include_router(mapping_profiles_router)
+api_v1_router.include_router(protection_groups_router)
 

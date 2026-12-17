@@ -1894,6 +1894,18 @@
           </div>
         </section>
 
+        <!-- 13c. PROTECTION GROUPS (WAVE) & BULK PLAN GENERATION -->
+        <section v-if="activeTab === 'protection-groups'">
+          <ProtectionGroupsView
+            :sources="sources"
+            :plans="plans"
+            :harvester-endpoints="harvesterEndpoints"
+            @notify="onChildNotify"
+            @updated="refreshAllData"
+            @open-job="openJobFromPlan"
+          />
+        </section>
+
         <!-- 13b. STANDALONE IMAGE FILE MIGRATION (VHDX / VMDK / OVA -> QCOW2 -> Infinitystack VM) -->
         <section v-if="activeTab === 'image-migration'">
           <ImageMigrationView
@@ -3024,6 +3036,7 @@ import TableFilterBar from './components/TableFilterBar.vue'
 import DashboardPieChart from './components/DashboardPieChart.vue'
 import SearchableSelect from './components/SearchableSelect.vue'
 import ImageMigrationView from './components/ImageMigrationView.vue'
+import ProtectionGroupsView from './components/ProtectionGroupsView.vue'
 import { filterItems, sortItems, toggleSort } from './utils/tableSort'
 
 const scriptCategoryFilter = ref('ALL')
@@ -3948,6 +3961,7 @@ const navTabs = computed(() => [
   { id: 'discovery', icon: 'discovery', label: 'Discovery', title: 'OS·하드웨어 및 내부 디스크 Discovery', subtitle: 'BIOS/UEFI, MBR/GPT, WWN/Serial/UUID 식별 및 외부 SAN 자동 제외', badge: null },
   { id: 'precheck', icon: 'precheck', label: 'Precheck', title: '호환성 및 복제 가능 여부 사전 검증', subtitle: 'Snapshot 여유 공간, BitLocker 제한, Firmware 보존 및 증분 복제 지원 여부 판정', badge: null },
   { id: 'wizard', icon: 'wizard', label: 'Migration Wizard', title: '마이그레이션 계획 생성 (Migration Plan)', subtitle: '대상 Harvester VM 설정, StorageClass, Hash-Delta/CBT 정책, 버전·Spec Hash 및 Idempotency-Key 적용', badge: plans.value.length, badgeClass: 'badge-info' },
+  { id: 'protection-groups', icon: 'wizard', label: 'Protection Groups', title: '보호그룹 (Wave) 및 일괄 Plan 생성', subtitle: '매핑 프로파일 기반 대량 Plan 일괄 생성, Tier 순서(DB→WAS→WEB) · 동시성 제한 순차 실행 및 모의 VM 일괄 정리', badge: null },
   { id: 'jobs', icon: 'jobs', label: 'Migration Jobs', title: 'Migration Job 실행 및 Checkpoint 관리', subtitle: '16단계 파이프라인, Guest Adaptation(test/final), Pause/Resume/Retry/Cancel 및 구조화 로그', badge: jobs.value.length, badgeClass: 'badge-purple' },
   { id: 'image-migration', icon: 'images', label: 'Image Migration', title: '이미지 파일 마이그레이션 (VHDX · VMDK · OVA)', subtitle: 'VHDX · VMDK · OVA 업로드/Staging → QCOW2 변환 → Infinitystack 이미지 등록 및 VM 자동 생성', badge: null },
   { id: 'adaptation', icon: 'adaptation', label: 'Adaptation Report', title: 'Guest Adaptation Engine 보고서 (FR-101~104)', subtitle: '원본 세대 불변 보장, Linux initramfs/GRUB · Windows DISM/BCD 적응 규칙 및 변경 Manifest 조회', badge: dashboard.value.adaptation_summary?.total || null, badgeClass: 'badge-purple' },

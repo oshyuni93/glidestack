@@ -1936,6 +1936,8 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
                 trace_id=job.trace_id,
             )
             db.commit()
+            from app.services.protection_group_runner import advance_protection_groups_for_job
+            advance_protection_groups_for_job(db, job.id)
             return {"status": job.state, "job_id": job.id}
 
         # If Cutover is approved (or cutover_required=False), execute Final Sync & Cutover (Steps 11, 12, 13)
@@ -1971,6 +1973,8 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
                 trace_id=job.trace_id,
             )
             db.commit()
+            from app.services.protection_group_runner import advance_protection_groups_for_job
+            advance_protection_groups_for_job(db, job.id)
         return {"error": err_str, "error_code": err_code, "is_retryable": retryable, "remediation": remediation}
     finally:
         lease_stop_event.set()
@@ -2568,6 +2572,8 @@ def execute_cutover_pipeline(
                 trace_id=job.trace_id,
             )
             db.commit()
+            from app.services.protection_group_runner import advance_protection_groups_for_job
+            advance_protection_groups_for_job(db, job.id)
         return {"error": err_str, "error_code": err_code, "is_retryable": retryable, "remediation": remediation}
     finally:
         if own_session:

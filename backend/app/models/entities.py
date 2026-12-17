@@ -731,4 +731,63 @@ class ImageMigrationJob(Base):
     completed_at = Column(String(64), default="")
 
 
+class MappingProfile(Base):
+    """Reusable Target Network / StorageClass / Policy template for bulk Migration Plan generation (100~200 servers)."""
+    __tablename__ = "mapping_profiles"
+
+    id = Column(String(64), primary_key=True)
+    name = Column(String(128), unique=True, nullable=False, index=True)
+    description = Column(Text, default="")
+    cluster_id = Column(String(64), default="infinitystack-local", nullable=False)
+    namespace = Column(String(128), default="default", nullable=False)
+    storage_class = Column(String(128), default="harvester-longhorn", nullable=False)
+    network_name = Column(String(128), default="management", nullable=False)
+    subnet_network_map = Column(JSON, default=dict)  # e.g. {"192.168.10.": "default/vlan-10"}
+    nic_model = Column(String(32), default="virtio", nullable=False)
+    disk_bus = Column(String(32), default="virtio", nullable=False)
+    virtio_container_disk_image = Column(String(255), default="registry.suse.com/suse/vmdp/vmdp:2.5.5")
+    ssh_key_names = Column(JSON, default=list)
+    cutover_mode = Column(String(32), default="direct", nullable=False)  # direct | two_stage
+    incremental_copy = Column(String(32), default="disabled", nullable=False)  # disabled | optional | required
+    replication_mode = Column(String(32), default="auto", nullable=False)  # auto | cbt | hash_delta | full_recopy
+    per_disk_streaming = Column(Boolean, default=True, nullable=False)
+    max_vm_volume_gib = Column(Integer, default=500, nullable=False)
+    vm_name_prefix = Column(String(32), default="")
+    vm_name_suffix = Column(String(32), default="-vm")
+    created_by = Column(String(128), default="admin")
+    created_at = Column(String(64), default=utc_now_iso)
+    updated_at = Column(String(64), default=utc_now_iso)
+
+
+class ProtectionGroup(Base):
+    """Service-level Migration Wave / Protection Group with Tier boot-order & concurrency control."""
+    __tablename__ = "protection_groups"
+
+    id = Column(String(64), primary_key=True)
+    name = Column(String(160), unique=True, nullable=False, index=True)
+    description = Column(Text, default="")
+    max_concurrency = Column(Integer, default=2, nullable=False)  # Recommended default: 2 (protects 678GB staging)
+    on_failure_policy = Column(String(32), default="PAUSE_ON_FAILURE", nullable=False)  # PAUSE_ON_FAILURE | CONTINUE_OTHERS
+    state = Column(String(32), default="DRAFT", nullable=False, index=True)  # DRAFT | READY | RUNNING | PAUSED | CUTOVER_PENDING | COMPLETED | PARTIAL_FAILED
+    created_by = Column(String(128), default="admin")
+    created_at = Column(String(64), default=utc_now_iso, index=True)
+    updated_at = Column(String(64), default=utc_now_iso)
+
+
+class ProtectionGroupMember(Base):
+    """Ordered member Plan inside a ProtectionGroup (boot_order Tier 1: DB -> Tier 2: WAS -> Tier 3: WEB)."""
+    __tablename__ = "protection_group_members"
+
+    id = Column(String(64), primary_key=True)
+    group_id = Column(String(64), ForeignKey("protection_groups.id", ondelete="CASCADE"), nullable=False, index=True)
+    plan_id = Column(String(64), ForeignKey("migration_plans.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_id = Column(String(64), nullable=False, index=True)
+    boot_order = Column(Integer, default=1, nullable=False)
+    member_state = Column(String(32), default="PENDING", nullable=False)  # PENDING | RUNNING | CUTOVER_PENDING | COMPLETED | FAILED | SKIPPED
+    latest_job_id = Column(String(64), default="")
+    error_summary = Column(Text, default="")
+    created_at = Column(String(64), default=utc_now_iso)
+    updated_at = Column(String(64), default=utc_now_iso)
+
+
 
