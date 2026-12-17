@@ -374,24 +374,36 @@ class HarvesterAdapter:
         if disk_id:
             labels["p2v.migration/disk-id"] = disk_id
 
+        annotations: Dict[str, str] = {}
         spec: Dict[str, Any] = {
             "description": description,
             "displayName": image_name,
             "sourceType": source_type,
         }
+        clean_chk = (checksum or "").strip().lower()
+        if clean_chk:
+            is_sha512 = len(clean_chk) == 128 and all(c in "0123456789abcdef" for c in clean_chk)
+            if source_type == "download" and is_sha512:
+                spec["checksum"] = clean_chk
+            else:
+                # Longhorn validator.longhorn.io strictly requires 128-hex SHA-512 in spec.checksum;
+                # preserve SHA-256 in metadata annotations for auditability instead of failing admission.
+                annotations["p2v.migration/sha256"] = clean_chk
         if source_type == "download":
             spec["url"] = staging_url
-            if checksum:
-                spec["checksum"] = checksum
+
+        meta: Dict[str, Any] = {
+            "name": image_name,
+            "namespace": namespace,
+            "labels": labels,
+        }
+        if annotations:
+            meta["annotations"] = annotations
 
         return {
             "apiVersion": "harvesterhci.io/v1beta1",
             "kind": "VirtualMachineImage",
-            "metadata": {
-                "name": image_name,
-                "namespace": namespace,
-                "labels": labels,
-            },
+            "metadata": meta,
             "spec": spec,
         }
 

@@ -458,6 +458,31 @@ def test_harvester_url_download_mode_and_vm_volume_cap():
     assert HarvesterAdapter._is_cluster_reachable_staging_url("http://p2v-api:8000/staging-images/job-1/a.qcow2") is False
     assert HarvesterAdapter._is_cluster_reachable_staging_url("http://localhost:8000/staging-images/job-1/a.qcow2") is False
 
+    # Longhorn validator.longhorn.io rejects 64-char SHA-256 in spec.checksum (requires 128-char SHA-512)
+    adapter = HarvesterAdapter()
+    sha256 = "a" * 64
+    m256 = adapter.build_vm_image_manifest(
+        image_name="img-test",
+        namespace="default",
+        staging_url="http://192.168.202.11:8000/staging-images/job-1/a.qcow2",
+        checksum=sha256,
+        description="test",
+        source_type="download",
+    )
+    assert "checksum" not in m256["spec"]
+    assert m256["metadata"]["annotations"]["p2v.migration/sha256"] == sha256
+
+    sha512 = "b" * 128
+    m512 = adapter.build_vm_image_manifest(
+        image_name="img-test-512",
+        namespace="default",
+        staging_url="http://192.168.202.11:8000/staging-images/job-1/a.qcow2",
+        checksum=sha512,
+        description="test",
+        source_type="download",
+    )
+    assert m512["spec"]["checksum"] == sha512
+
     # 2 TB physical disk with 138 GiB used -> auto-capped <= 500 GiB (recommended ~173 GiB)
     big_disk = SimpleNamespace(
         id="dsk-2tb",
