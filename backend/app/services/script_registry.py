@@ -397,8 +397,9 @@ try {
 } catch {}
 
 $diskUsedEst = [int64]0
-if ($hasStorageMod -and ('{disk_number}' -match '^\d+$')) {
-  try {
+try {
+  $fixedDrives = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq [IO.DriveType]::Fixed -and $_.IsReady -and $_.DriveFormat -eq 'NTFS' })
+  if ($hasStorageMod -and ('{disk_number}' -match '^\d+$')) {
     foreach ($p in @(Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter })) {
       $v = Get-Volume -DriveLetter $p.DriveLetter -ErrorAction SilentlyContinue
       if ($v -and $v.Size -gt 0) {
@@ -411,25 +412,34 @@ if ($hasStorageMod -and ('{disk_number}' -match '^\d+$')) {
         $diskUsedEst += $vu
       }
     }
-  } catch {}
-}
+  }
+  if ($diskUsedEst -le 0) {
+    foreach ($fd in $fixedDrives) {
+      $vu = [Math]::Max([int64]0, [int64]($fd.TotalSize - $fd.AvailableFreeSpace))
+      $ptd = "$($fd.Name.TrimEnd('\'))\P2VTemp"
+      if (Test-Path $ptd) {
+        $ptb = [int64]((Get-ChildItem -Path $ptd -Filter '*.vhdx' -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
+        $vu = [Math]::Max([int64]0, [int64]($vu - $ptb))
+      }
+      $diskUsedEst += $vu
+    }
+  }
+} catch {}
 
-# If capturing to a local temp path (not UNC SMB), auto-select a fixed NTFS drive with more free space when C: is tight
+# If capturing to a local temp path (not UNC SMB), auto-select a fixed NTFS drive with more free space when C: is tight (pure .NET DriveInfo, zero module dependency)
 if ($targetPath -notmatch '^\\\\') {
   try {
     $origDrive = $targetPath.Substring(0, 1).ToUpper()
-    if ($hasStorageMod) {
-      $fixedVols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystem -eq 'NTFS' })
-      $origVol = $fixedVols | Where-Object { $_.DriveLetter.ToString().ToUpper() -eq $origDrive } | Select-Object -First 1
-      $origFree = if ($origVol) { [int64]$origVol.SizeRemaining } else { 0 }
-      $needBytes = [Math]::Max([int64]21474836480, [int64]($diskUsedEst * 1.15))
-      if ($origFree -lt $needBytes) {
-        $bestVol = $fixedVols | Sort-Object SizeRemaining -Descending | Select-Object -First 1
-        if ($bestVol -and [int64]$bestVol.SizeRemaining -gt $origFree) {
-          $bestLetter = $bestVol.DriveLetter.ToString().ToUpper()
-          $targetDir = "${bestLetter}:\P2VTemp"
-          $targetPath = Join-Path $targetDir $targetFileName
-        }
+    $fixedDrives = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq [IO.DriveType]::Fixed -and $_.IsReady -and $_.DriveFormat -eq 'NTFS' })
+    $origVol = $fixedDrives | Where-Object { $_.Name.Substring(0, 1).ToUpper() -eq $origDrive } | Select-Object -First 1
+    $origFree = if ($origVol) { [int64]$origVol.AvailableFreeSpace } else { 0 }
+    $needBytes = [Math]::Max([int64]21474836480, [int64]($diskUsedEst * 1.15))
+    if ($origFree -lt $needBytes) {
+      $bestVol = $fixedDrives | Sort-Object AvailableFreeSpace -Descending | Select-Object -First 1
+      if ($bestVol -and [int64]$bestVol.AvailableFreeSpace -gt $origFree) {
+        $bestLetter = $bestVol.Name.Substring(0, 1).ToUpper()
+        $targetDir = "${bestLetter}:\P2VTemp"
+        $targetPath = Join-Path $targetDir $targetFileName
       }
     }
   } catch {}
