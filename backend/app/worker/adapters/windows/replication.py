@@ -590,37 +590,49 @@ $targetPath = '{remote_target}'
 $targetDir = '{temp_dir}'
 $targetFileName = [IO.Path]::GetFileName($targetPath)
 
+$hasStorageMod = $false
+try {
+  Import-Module Storage -ErrorAction Stop
+  $hasStorageMod = $true
+} catch {}
+
 $diskUsedEst = [int64]0
-if ('{disk_number}' -match '^\d+$') {
-  foreach ($p in @(Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter })) {
-    $v = Get-Volume -DriveLetter $p.DriveLetter -ErrorAction SilentlyContinue
-    if ($v -and $v.Size -gt 0) {
-      $vu = [Math]::Max([int64]0, [int64]($v.Size - $v.SizeRemaining))
-      $ptd = "$($p.DriveLetter):\P2VTemp"
-      if (Test-Path $ptd) {
-        $ptb = [int64]((Get-ChildItem -Path $ptd -Filter '*.vhdx' -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
-        $vu = [Math]::Max([int64]0, [int64]($vu - $ptb))
+if ($hasStorageMod -and ('{disk_number}' -match '^\d+$')) {
+  try {
+    foreach ($p in @(Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter })) {
+      $v = Get-Volume -DriveLetter $p.DriveLetter -ErrorAction SilentlyContinue
+      if ($v -and $v.Size -gt 0) {
+        $vu = [Math]::Max([int64]0, [int64]($v.Size - $v.SizeRemaining))
+        $ptd = "$($p.DriveLetter):\P2VTemp"
+        if (Test-Path $ptd) {
+          $ptb = [int64]((Get-ChildItem -Path $ptd -Filter '*.vhdx' -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
+          $vu = [Math]::Max([int64]0, [int64]($vu - $ptb))
+        }
+        $diskUsedEst += $vu
       }
-      $diskUsedEst += $vu
     }
-  }
+  } catch {}
 }
 
 # If capturing to a local temp path (not UNC SMB), auto-select a fixed NTFS drive with more free space when C: is tight
 if ($targetPath -notmatch '^\\\\') {
-  $origDrive = $targetPath.Substring(0, 1).ToUpper()
-  $fixedVols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystem -eq 'NTFS' })
-  $origVol = $fixedVols | Where-Object { $_.DriveLetter.ToString().ToUpper() -eq $origDrive } | Select-Object -First 1
-  $origFree = if ($origVol) { [int64]$origVol.SizeRemaining } else { 0 }
-  $needBytes = [Math]::Max([int64]21474836480, [int64]($diskUsedEst * 1.15))
-  if ($origFree -lt $needBytes) {
-    $bestVol = $fixedVols | Sort-Object SizeRemaining -Descending | Select-Object -First 1
-    if ($bestVol -and [int64]$bestVol.SizeRemaining -gt $origFree) {
-      $bestLetter = $bestVol.DriveLetter.ToString().ToUpper()
-      $targetDir = "${bestLetter}:\P2VTemp"
-      $targetPath = Join-Path $targetDir $targetFileName
+  try {
+    $origDrive = $targetPath.Substring(0, 1).ToUpper()
+    if ($hasStorageMod) {
+      $fixedVols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystem -eq 'NTFS' })
+      $origVol = $fixedVols | Where-Object { $_.DriveLetter.ToString().ToUpper() -eq $origDrive } | Select-Object -First 1
+      $origFree = if ($origVol) { [int64]$origVol.SizeRemaining } else { 0 }
+      $needBytes = [Math]::Max([int64]21474836480, [int64]($diskUsedEst * 1.15))
+      if ($origFree -lt $needBytes) {
+        $bestVol = $fixedVols | Sort-Object SizeRemaining -Descending | Select-Object -First 1
+        if ($bestVol -and [int64]$bestVol.SizeRemaining -gt $origFree) {
+          $bestLetter = $bestVol.DriveLetter.ToString().ToUpper()
+          $targetDir = "${bestLetter}:\P2VTemp"
+          $targetPath = Join-Path $targetDir $targetFileName
+        }
+      }
     }
-  }
+  } catch {}
 }
 
 if (-not (Test-Path $targetDir)) { New-Item -ItemType Directory -Path $targetDir -Force | Out-Null }
@@ -713,26 +725,28 @@ try {
   $mountBootParts = {
     param([string[]]$baseTokens)
     $outTokens = @($baseTokens)
-    if ('{disk_number}' -match '^\d+$') {
-      $efiGuid = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
-      $usedLetters = @((Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object { $_.DriveLetter.ToString().ToUpper() }))
-      $freePool = @([char[]]('Z','Y','X','W','V','U','T','S','R','Q','P','O','N','M') | ForEach-Object { $_.ToString() } | Where-Object { $usedLetters -notcontains $_ })
-      $poolIdx = 0
-      $bootParts = @(Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue | Where-Object {
-        (-not $_.DriveLetter -or [int][char]$_.DriveLetter -eq 0) -and (
-          $_.IsActive -or $_.IsSystem -or ($_.GptType -and $_.GptType.ToLower() -eq $efiGuid)
-        )
-      })
-      foreach ($bp in $bootParts) {
-        if ($poolIdx -lt $freePool.Count) {
-          $ltr = $freePool[$poolIdx]
-          $poolIdx++
-          $accessPath = "${ltr}:\"
-          Add-PartitionAccessPath -DiskNumber $bp.DiskNumber -PartitionNumber $bp.PartitionNumber -AccessPath $accessPath -ErrorAction Stop
-          $script:tempMounts += [PSCustomObject]@{ DiskNumber = $bp.DiskNumber; PartitionNumber = $bp.PartitionNumber; AccessPath = $accessPath }
-          $outTokens = @("${ltr}:") + $outTokens
+    if ($hasStorageMod -and ('{disk_number}' -match '^\d+$')) {
+      try {
+        $efiGuid = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
+        $usedLetters = @((Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object { $_.DriveLetter.ToString().ToUpper() }))
+        $freePool = @([char[]]('Z','Y','X','W','V','U','T','S','R','Q','P','O','N','M') | ForEach-Object { $_.ToString() } | Where-Object { $usedLetters -notcontains $_ })
+        $poolIdx = 0
+        $bootParts = @(Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue | Where-Object {
+          (-not $_.DriveLetter -or [int][char]$_.DriveLetter -eq 0) -and (
+            $_.IsActive -or $_.IsSystem -or ($_.GptType -and $_.GptType.ToLower() -eq $efiGuid)
+          )
+        })
+        foreach ($bp in $bootParts) {
+          if ($poolIdx -lt $freePool.Count) {
+            $ltr = $freePool[$poolIdx]
+            $poolIdx++
+            $accessPath = "${ltr}:\"
+            Add-PartitionAccessPath -DiskNumber $bp.DiskNumber -PartitionNumber $bp.PartitionNumber -AccessPath $accessPath -ErrorAction Stop
+            $script:tempMounts += [PSCustomObject]@{ DiskNumber = $bp.DiskNumber; PartitionNumber = $bp.PartitionNumber; AccessPath = $accessPath }
+            $outTokens = @("${ltr}:") + $outTokens
+          }
         }
-      }
+      } catch {}
     }
     return $outTokens
   }
@@ -745,41 +759,45 @@ try {
   # Proactively skip hidden OEM/WinRE Recovery partitions on Windows 10/11 disks by switching '*' to
   # explicit lettered volumes + temporarily mounted EFI/System Reserved upfront (avoids Disk2vhd stalling on Recovery).
   $usedExplicitUpfront = $false
-  if (($volTokens -contains '*') -and ('{disk_number}' -match '^\d+$')) {
-    $recGuid = '{de94bba4-06d1-4d40-a16a-bfd50179d6ac}'
-    $hasRecovery = @(
-      Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue |
-      Where-Object { ($_.Type -match 'Recovery') -or ($_.GptType -and $_.GptType.ToLower() -eq $recGuid) }
-    ).Count -gt 0
-    if ($hasRecovery) {
-      $explicitUpfront = @(
+  if ($hasStorageMod -and ($volTokens -contains '*') -and ('{disk_number}' -match '^\d+$')) {
+    try {
+      $recGuid = '{de94bba4-06d1-4d40-a16a-bfd50179d6ac}'
+      $hasRecovery = @(
         Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue |
-        Where-Object { $_.DriveLetter -and [int][char]$_.DriveLetter -ne 0 } |
-        ForEach-Object { "$($_.DriveLetter):" } |
-        Select-Object -Unique
-      )
-      if ($explicitUpfront.Count -gt 0) {
-        $volTokens = & $mountBootParts $explicitUpfront
-        $usedExplicitUpfront = $true
+        Where-Object { ($_.Type -match 'Recovery') -or ($_.GptType -and $_.GptType.ToLower() -eq $recGuid) }
+      ).Count -gt 0
+      if ($hasRecovery) {
+        $explicitUpfront = @(
+          Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue |
+          Where-Object { $_.DriveLetter -and [int][char]$_.DriveLetter -ne 0 } |
+          ForEach-Object { "$($_.DriveLetter):" } |
+          Select-Object -Unique
+        )
+        if ($explicitUpfront.Count -gt 0) {
+          $volTokens = & $mountBootParts $explicitUpfront
+          $usedExplicitUpfront = $true
+        }
       }
-    }
+    } catch {}
   }
 
   $res = Invoke-Disk2vhdAttempt $volTokens $targetPath $targetDir $stemName 180 900
 
   # Automatic fallback: if '*' stalled/failed (common on Windows 10/11 disks with OEM/WinRE Recovery partitions),
   # retry using explicit lettered volumes + temporarily mounted EFI/System Reserved (skipping Recovery partitions).
-  if (-not $res.ok -and (-not $usedExplicitUpfront) -and ($volTokens -contains '*') -and ('{disk_number}' -match '^\d+$')) {
-    $explicitLetters = @(
-      Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue |
-      Where-Object { $_.DriveLetter -and [int][char]$_.DriveLetter -ne 0 } |
-      ForEach-Object { "$($_.DriveLetter):" } |
-      Select-Object -Unique
-    )
-    if ($explicitLetters.Count -gt 0) {
-      $fallbackTokens = & $mountBootParts $explicitLetters
-      $res = Invoke-Disk2vhdAttempt $fallbackTokens $targetPath $targetDir $stemName 180 900
-    }
+  if (-not $res.ok -and $hasStorageMod -and (-not $usedExplicitUpfront) -and ($volTokens -contains '*') -and ('{disk_number}' -match '^\d+$')) {
+    try {
+      $explicitLetters = @(
+        Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue |
+        Where-Object { $_.DriveLetter -and [int][char]$_.DriveLetter -ne 0 } |
+        ForEach-Object { "$($_.DriveLetter):" } |
+        Select-Object -Unique
+      )
+      if ($explicitLetters.Count -gt 0) {
+        $fallbackTokens = & $mountBootParts $explicitLetters
+        $res = Invoke-Disk2vhdAttempt $fallbackTokens $targetPath $targetDir $stemName 180 900
+      }
+    } catch {}
   }
 
   # Automatic fallback #2: if VSS-based Disk2vhd stalled/failed (e.g. Disk2vhd 2.02 single-volume Usage popup
@@ -790,7 +808,14 @@ try {
   }
 
   if (-not $res.ok) {
-    $volDiag = (@(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object { "$($_.DriveLetter):$([math]::Round($_.SizeRemaining/1GB,1))GB_free" }) -join ', ')
+    $volDiag = ''
+    try {
+      if ($hasStorageMod) {
+        $volDiag = (@(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object { "$($_.DriveLetter):$([math]::Round($_.SizeRemaining/1GB,1))GB_free" }) -join ', ')
+      } else {
+        $volDiag = (@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.DeviceID)$([math]::Round($_.FreeSpace/1GB,1))GB_free" }) -join ', ')
+      }
+    } catch {}
     $vssEvts = ''
     try {
       $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'VSS'; Level = 1,2 } -MaxEvents 3 -ErrorAction SilentlyContinue)
