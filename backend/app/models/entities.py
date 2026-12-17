@@ -682,4 +682,53 @@ class InfinitystackEndpoint(Base):
     updated_at = Column(String(64), default=utc_now_iso)
 
 
+class ImageMigrationJob(Base):
+    """Standalone VHDX / VMDK / OVA -> QCOW2 -> Infinitystack Image Registration -> Auto VM Provisioning job."""
+    __tablename__ = "image_migration_jobs"
+
+    id = Column(String(64), primary_key=True)
+    name = Column(String(160), nullable=False)
+    input_mode = Column(String(32), default="upload", nullable=False)  # upload | staging_file
+    source_filename = Column(String(255), nullable=False)
+    source_format = Column(String(32), nullable=False)  # vhdx | vhd | vmdk | ova | qcow2 | raw
+    source_path = Column(String(512), nullable=False)
+    source_size_bytes = Column(BigInteger, default=0)
+
+    # Target Infinitystack Harvester VM config
+    cluster_id = Column(String(64), default="infinitystack-local")
+    namespace = Column(String(128), default="default")
+    storage_class = Column(String(128), default="harvester-longhorn")
+    network_name = Column(String(128), default="management")
+    nic_model = Column(String(32), default="virtio")
+    disk_bus = Column(String(32), default="virtio")
+    vm_name = Column(String(128), nullable=False)
+    os_type = Column(String(32), default="Linux")  # Linux | Windows
+    firmware = Column(String(16), default="UEFI")  # UEFI | BIOS
+    cpu = Column(Integer, default=4)
+    memory_gib = Column(Integer, default=8)
+    target_volume_gib = Column(Integer, default=0)  # 0 = auto (capped by max_vm_volume_gib)
+    auto_create_vm = Column(Boolean, default=True, nullable=False)
+    virtio_container_disk_image = Column(String(255), default="")
+    ssh_key_names = Column(JSON, default=list)
+
+    # Pipeline state & outputs
+    state = Column(String(32), default="QUEUED", nullable=False, index=True)  # QUEUED | RUNNING | COMPLETED | FAILED
+    current_stage = Column(String(64), default="QUEUED")  # QUEUED | EXTRACTING | CONVERTING | REGISTERING_IMAGE | PROVISIONING_VM | COMPLETED | FAILED
+    progress = Column(Float, default=0.0)
+    speed_mbps = Column(Float, default=0.0)
+    stage_message = Column(Text, default="")
+    error_message = Column(Text, default="")
+
+    qcow2_paths = Column(JSON, default=list)
+    harvester_image_names = Column(JSON, default=list)
+    harvester_vm_name = Column(String(128), default="")
+    vm_manifest_yaml = Column(Text, default="")
+    metrics = Column(JSON, default=dict)
+
+    created_by = Column(String(128), default="admin")
+    created_at = Column(String(64), default=utc_now_iso, index=True)
+    updated_at = Column(String(64), default=utc_now_iso)
+    completed_at = Column(String(64), default="")
+
+
 

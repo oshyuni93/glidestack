@@ -492,6 +492,9 @@ def get_runtime_settings(
         "cutover_enforce_sod": settings.cutover_enforce_sod,
         "qcow2_compression_enabled": settings.qcow2_compression_enabled,
         "staging_auto_cleanup_intermediates": settings.staging_auto_cleanup_intermediates,
+        "harvester_image_import_mode": settings.harvester_image_import_mode,
+        "max_backup_image_gib": settings.max_backup_image_gib,
+        "max_vm_volume_gib": settings.max_vm_volume_gib,
         "windows_staging_smb_share": settings.windows_staging_smb_share,
         "windows_staging_smb_local_path": settings.windows_staging_smb_local_path,
         "windows_staging_smb_username": settings.windows_staging_smb_username,
@@ -546,6 +549,14 @@ def update_runtime_settings(
         updates["qcow2_compression_enabled"] = req.qcow2_compression_enabled
     if req.staging_auto_cleanup_intermediates is not None:
         updates["staging_auto_cleanup_intermediates"] = req.staging_auto_cleanup_intermediates
+    if req.harvester_image_import_mode is not None:
+        mode_val = req.harvester_image_import_mode.strip().lower()
+        if mode_val in ("auto", "download", "upload"):
+            updates["harvester_image_import_mode"] = mode_val
+    if req.max_backup_image_gib is not None:
+        updates["max_backup_image_gib"] = max(20, min(2048, int(req.max_backup_image_gib)))
+    if req.max_vm_volume_gib is not None:
+        updates["max_vm_volume_gib"] = max(20, min(4096, int(req.max_vm_volume_gib)))
     if req.windows_staging_smb_share is not None:
         updates["windows_staging_smb_share"] = req.windows_staging_smb_share.strip()
     if req.windows_staging_smb_local_path is not None:

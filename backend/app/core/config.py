@@ -70,6 +70,11 @@ class Settings(BaseModel):
     staging_auto_cleanup_intermediates: bool = (
         os.getenv("STAGING_AUTO_CLEANUP_INTERMEDIATES", "true").lower() == "true"
     )
+    harvester_image_import_mode: str = os.getenv(
+        "HARVESTER_IMAGE_IMPORT_MODE", "auto"
+    )  # auto (prefer URL download when reachable) | download | upload
+    max_backup_image_gib: int = int(os.getenv("MAX_BACKUP_IMAGE_GIB", "300"))
+    max_vm_volume_gib: int = int(os.getenv("MAX_VM_VOLUME_GIB", "500"))
 
     # Worker identity & lease settings
     worker_id: str = os.getenv("WORKER_ID", f"p2v-worker-{os.getpid()}")

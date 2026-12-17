@@ -444,6 +444,76 @@ def test_reclaim_job_retry_staging_resources(tmp_path):
     assert not q_dir.exists()
 
 
+def test_harvester_url_download_mode_and_vm_volume_cap():
+    """Verify URL download preference for reachable staging URLs and <=500 GiB VM volume capping."""
+    from types import SimpleNamespace
+    from app.worker.harvester.client import HarvesterAdapter
+    from app.worker.orchestrator import _compute_target_vm_disk_size_gib
+
+    assert HarvesterAdapter._is_cluster_reachable_staging_url("http://192.168.202.11:8000/staging-images/job-1/a.qcow2") is True
+    assert HarvesterAdapter._is_cluster_reachable_staging_url("http://p2v-api:8000/staging-images/job-1/a.qcow2") is False
+    assert HarvesterAdapter._is_cluster_reachable_staging_url("http://localhost:8000/staging-images/job-1/a.qcow2") is False
+
+    # 2 TB physical disk with 138 GiB used -> auto-capped <= 500 GiB (recommended ~173 GiB)
+    big_disk = SimpleNamespace(
+        id="dsk-2tb",
+        size_bytes=2000 * (1024 ** 3),
+        used_bytes=138 * (1024 ** 3),
+    )
+    auto_gib = _compute_target_vm_disk_size_gib(big_disk, {})
+    assert 138 < auto_gib <= 500
+
+    # Explicit override > 500 GiB is still hard-capped at 500 GiB
+    capped_gib = _compute_target_vm_disk_size_gib(big_disk, {"target_volume_sizes_gib": {"dsk-2tb": 900}})
+    assert capped_gib == 500
+
+    # Explicit valid override (e.g. 250 GiB) is honored
+    custom_gib = _compute_target_vm_disk_size_gib(big_disk, {"target_volume_sizes_gib": {"dsk-2tb": 250}})
+    assert custom_gib == 250
+
+
+def test_ova_extraction_and_format_detection(tmp_path):
+    """Verify VHDX/VMDK/OVA format detection and safe OVA tar extraction + OVF metadata parsing."""
+    import tarfile
+    import pytest
+    from app.worker.image_migration import detect_image_format, extract_ova_disks
+
+    assert detect_image_format("server01.vhdx") == "vhdx"
+    assert detect_image_format("server01.VMDK") == "vmdk"
+    assert detect_image_format("appliance.ova") == "ova"
+    assert detect_image_format("disk.qcow2") == "qcow2"
+    with pytest.raises(ValueError):
+        detect_image_format("malware.exe")
+
+    # Build a synthetic OVA archive containing an OVF descriptor and a VMDK disk
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    ovf_file = src_dir / "vm.ovf"
+    ovf_file.write_text(
+        "<Envelope><VirtualHardwareSection>"
+        "<Item><ResourceType>3</ResourceType><VirtualQuantity>8</VirtualQuantity></Item>"
+        "<Item><ResourceType>4</ResourceType><VirtualQuantity>16384</VirtualQuantity></Item>"
+        "</VirtualHardwareSection></Envelope>",
+        encoding="utf-8",
+    )
+    vmdk_file = src_dir / "vm-disk1.vmdk"
+    vmdk_file.write_bytes(b"KDMV" + b"\x00" * 1024)
+
+    ova_path = tmp_path / "vm.ova"
+    with tarfile.open(ova_path, "w") as tf:
+        tf.add(ovf_file, arcname="vm.ovf")
+        tf.add(vmdk_file, arcname="vm-disk1.vmdk")
+
+    out_dir = tmp_path / "extracted"
+    disks, meta = extract_ova_disks(str(ova_path), str(out_dir))
+    assert len(disks) == 1
+    assert disks[0].endswith("vm-disk1.vmdk")
+    assert meta["ovf_cpu"] == 8
+    assert meta["ovf_memory_mib"] == 16384
+
+
+
+
 
 
 

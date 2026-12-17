@@ -592,6 +592,22 @@ class HarvesterAdapter:
             final_spd = round((file_size / (1024 * 1024)) / elapsed, 2)
             progress_callback(file_size, file_size, final_spd, "uploading_image")
 
+    @staticmethod
+    def _is_cluster_reachable_staging_url(staging_url: str) -> bool:
+        """Return True when staging_url points to a non-local external IP/hostname reachable by Harvester nodes."""
+        if not staging_url:
+            return False
+        try:
+            parsed = urllib.parse.urlsplit(staging_url.strip())
+            host = (parsed.hostname or "").strip().lower()
+            if parsed.scheme not in ("http", "https") or not host:
+                return False
+            if host in ("localhost", "127.0.0.1", "::1", "0.0.0.0", "p2v-api", "backend", "api"):
+                return False
+            return True
+        except Exception:
+            return False
+
     def register_virtual_machine_image(
         self,
         image_name: str,
@@ -606,12 +622,18 @@ class HarvesterAdapter:
         upload_mode: str = "auto",
         progress_callback: Optional[Callable[[int, int, float, str], None]] = None,
     ) -> Dict[str, Any]:
-        use_direct_upload = (
-            settings.execution_mode == "production"
-            and upload_mode in ("auto", "upload")
-            and bool(local_file_path)
-            and os.path.isfile(local_file_path)
-        )
+        mode = (upload_mode or "auto").strip().lower()
+        has_local_file = bool(local_file_path) and os.path.isfile(local_file_path)
+        if mode == "download":
+            use_direct_upload = False
+        elif mode == "upload":
+            use_direct_upload = settings.execution_mode == "production" and has_local_file
+        else:
+            # auto: prefer 3x faster Harvester URL download whenever STAGING_BASE_URL is cluster-reachable
+            if self._is_cluster_reachable_staging_url(staging_url):
+                use_direct_upload = False
+            else:
+                use_direct_upload = settings.execution_mode == "production" and has_local_file
         source_type = "upload" if use_direct_upload else "download"
         local_total_bytes = (
             max(1, os.path.getsize(local_file_path))

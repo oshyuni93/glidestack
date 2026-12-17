@@ -42,3 +42,12 @@ def execute_migration_task(self, task_payload: Dict[str, Any]) -> Dict[str, Any]
     sync_runtime_settings_from_db()
     return process_worker_task_message(task_payload)
 
+
+@celery_app.task(name="p2v.worker.execute_image_migration_task", bind=True, max_retries=2)
+def execute_image_migration_task(self, job_id: str) -> Dict[str, Any]:
+    """Celery Worker entrypoint for standalone VHDX / VMDK / OVA -> QCOW2 -> Infinitystack VM migration."""
+    from app.worker.image_migration import execute_image_migration_job
+
+    sync_runtime_settings_from_db()
+    return execute_image_migration_job(job_id)
+

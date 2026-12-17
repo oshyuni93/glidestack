@@ -122,6 +122,14 @@ class TargetConfigSchema(BaseModel):
 class DiskPolicySchema(BaseModel):
     include_internal_disks: bool = True
     selected_disk_ids: Optional[List[str]] = None
+    target_volume_sizes_gib: Optional[Dict[str, int]] = Field(
+        default=None,
+        description="Optional per-disk target VM volume size override in GiB (capped by max_vm_volume_gib, default 500 GiB)",
+    )
+    per_disk_streaming: bool = Field(
+        default=False,
+        description="Process one disk at a time (Capture -> Adapt -> Convert -> Register -> Immediate Cleanup) to minimize staging footprint",
+    )
     format: str = "qcow2"
 
 
@@ -246,6 +254,9 @@ class RuntimeSettingsUpdateRequest(BaseModel):
     cutover_enforce_sod: Optional[bool] = None
     qcow2_compression_enabled: Optional[bool] = None
     staging_auto_cleanup_intermediates: Optional[bool] = None
+    harvester_image_import_mode: Optional[str] = None
+    max_backup_image_gib: Optional[int] = None
+    max_vm_volume_gib: Optional[int] = None
     windows_staging_smb_share: Optional[str] = None
     windows_staging_smb_local_path: Optional[str] = None
     windows_staging_smb_username: Optional[str] = None

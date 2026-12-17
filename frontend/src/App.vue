@@ -1705,6 +1705,25 @@
                   </td>
                 </tr>
                 <tr>
+                  <th scope="row">Harvester 이미지 등록 방식</th>
+                  <td>
+                    <span class="badge" :class="settingsData.harvester_image_import_mode === 'upload' ? 'badge-warn' : 'badge-success'">
+                      {{
+                        settingsData.harvester_image_import_mode === 'download'
+                          ? 'URL Download (고속 · 3배+)'
+                          : settingsData.harvester_image_import_mode === 'upload'
+                            ? 'Direct Upload (파일 직접 업로드)'
+                            : 'Auto (Staging URL 우선 Download)'
+                      }}
+                    </span>
+                  </td>
+                  <th scope="row">용량 가드레일 (백업 / VM 볼륨)</th>
+                  <td>
+                    <span class="badge badge-info">백업 이미지 ≤ {{ settingsData.max_backup_image_gib || 300 }} GiB</span>
+                    <span class="badge badge-warn" style="margin-left: 0.35rem;">VM 볼륨 ≤ {{ settingsData.max_vm_volume_gib || 500 }} GiB</span>
+                  </td>
+                </tr>
+                <tr>
                   <th scope="row">스테이징 용량 최적화</th>
                   <td>
                     <span class="badge" :class="settingsData.qcow2_compression_enabled !== false ? 'badge-success' : 'badge-secondary'">
@@ -1873,6 +1892,16 @@
               label="Worker 노드 목록 페이지 이동"
             />
           </div>
+        </section>
+
+        <!-- 13b. STANDALONE IMAGE FILE MIGRATION (VHDX / VMDK / OVA -> QCOW2 -> Infinitystack VM) -->
+        <section v-if="activeTab === 'image-migration'">
+          <ImageMigrationView
+            :harvester-endpoints="harvesterEndpoints"
+            :max-backup-gib="Number(settingsData.max_backup_image_gib || 300)"
+            :max-vm-vol-gib="Number(settingsData.max_vm_volume_gib || 500)"
+            @notify="onChildNotify"
+          />
         </section>
 
         <!-- 13. AUTOMATION SCRIPTS SCREEN (Editable Discovery / Precheck / Migration Scripts) -->
@@ -2146,6 +2175,67 @@
               search-placeholder="호스트명, IP, OS, 펌웨어, Precheck 검색..."
               @change="onPlanSourceChange"
             />
+          </div>
+        </div>
+        <div v-if="planSourceDisks.length > 0" class="ui-form-row">
+          <span class="ui-form-label">대상 디스크 및 볼륨 재구성</span>
+          <div class="ui-form-control credential-control">
+            <div style="display: flex; flex-direction: column; gap: 0.45rem; width: 100%;">
+              <div
+                v-for="d in planSourceDisks"
+                :key="d.id"
+                style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; padding: 0.45rem 0.6rem; border: 1px solid var(--default-border-color); border-radius: 3px; background: var(--sub-surface);"
+              >
+                <label :for="`plan-dsk-${d.id}`" class="ui-form-check-inline" style="margin: 0; gap: 0.45rem; flex: 1; min-width: 180px;">
+                  <input
+                    :id="`plan-dsk-${d.id}`"
+                    type="checkbox"
+                    :checked="isPlanDiskSelected(d.id)"
+                    @change="togglePlanDiskSelection(d.id, $event.target.checked)"
+                  />
+                  <span>
+                    <strong><code>{{ d.device }}</code></strong>
+                    <span style="font-size: 0.74rem; color: var(--font-desc-color); margin-left: 0.35rem;">
+                      물리 {{ Math.ceil((d.size_bytes || 0) / 1073741824) }} GiB / 사용 {{ ((d.used_bytes || 0) / 1073741824).toFixed(1) }} GiB
+                    </span>
+                    <span
+                      v-if="((d.used_bytes || 0) / 1073741824) > (settingsData.max_backup_image_gib || 300)"
+                      class="badge badge-danger"
+                      style="margin-left: 0.3rem;"
+                    >
+                      백업 상한({{ settingsData.max_backup_image_gib || 300 }}GiB) 초과
+                    </span>
+                    <span
+                      v-else-if="Math.ceil((d.size_bytes || 0) / 1073741824) > (settingsData.max_vm_volume_gib || 500)"
+                      class="badge badge-warn"
+                      style="margin-left: 0.3rem;"
+                    >
+                      {{ settingsData.max_vm_volume_gib || 500 }}GiB 이하 재구성 권장
+                    </span>
+                  </span>
+                </label>
+                <div style="display: flex; align-items: center; gap: 0.35rem;">
+                  <span style="font-size: 0.72rem; color: var(--font-desc-color); white-space: nowrap;">목표 VM 볼륨(GiB):</span>
+                  <input
+                    :aria-label="`${d.device} 목표 VM 볼륨 크기 (GiB)`"
+                    type="number"
+                    min="10"
+                    :max="settingsData.max_vm_volume_gib || 500"
+                    :value="newPlan.target_volume_sizes_gib[d.id] ?? recommendedPlanDiskSizeGib(d)"
+                    :disabled="!isPlanDiskSelected(d.id)"
+                    style="width: 92px; padding: 0.25rem 0.45rem;"
+                    @input="setPlanDiskTargetSize(d.id, $event.target.value)"
+                  />
+                </div>
+              </div>
+              <label for="plan-per-disk-stream" class="ui-form-check-inline" style="justify-content: flex-start; margin-top: 0.15rem;">
+                <input id="plan-per-disk-stream" v-model="newPlan.per_disk_streaming" type="checkbox" />
+                <span>저용량 Staging 모드 (디스크별 개별 백업·등록 및 즉시 정리 권장)</span>
+              </label>
+              <div class="pem-upload-hint">
+                대용량 서버(300 GiB 이상)는 OS 디스크와 데이터 디스크를 체크박스로 나눠 개별 Plan으로 마이그레이션하면 Staging 용량과 소요 시간을 크게 단축할 수 있습니다. (백업 ≤ {{ settingsData.max_backup_image_gib || 300 }} GiB, VM 볼륨 ≤ {{ settingsData.max_vm_volume_gib || 500 }} GiB)
+              </div>
+            </div>
           </div>
         </div>
         <div class="ui-form-row">
@@ -2641,6 +2731,31 @@
           </div>
         </div>
         <div class="ui-form-row">
+          <label for="set-harvester-import-mode" class="ui-form-label">Harvester 이미지 등록 방식</label>
+          <div class="ui-form-control credential-control">
+            <select id="set-harvester-import-mode" v-model="settingsForm.harvester_image_import_mode">
+              <option value="auto">Auto (Staging URL이 외부 IP/도메인이면 고속 URL Download 우선 · 권장)</option>
+              <option value="download">URL Download (Harvester가 Staging URL에서 직접 다운로드 · 3배+ 고속)</option>
+              <option value="upload">Direct Upload (Worker에서 curl 직접 스트리밍 업로드)</option>
+            </select>
+            <div class="pem-upload-hint">
+              Harvester 노드에서 Staging Base URL(예: <code>http://192.168.202.11:8000/staging-images</code>)로 접근 가능하면 URL Download가 파일 업로드보다 3배 이상 빠릅니다.
+            </div>
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-max-backup-gib" class="ui-form-label">백업 이미지 최대 용량 (GiB)</label>
+          <div class="ui-form-control">
+            <input id="set-max-backup-gib" v-model.number="settingsForm.max_backup_image_gib" type="number" min="20" max="2048" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-max-vm-vol-gib" class="ui-form-label">생성 VM 볼륨 최대 용량 (GiB)</label>
+          <div class="ui-form-control">
+            <input id="set-max-vm-vol-gib" v-model.number="settingsForm.max_vm_volume_gib" type="number" min="20" max="4096" />
+          </div>
+        </div>
+        <div class="ui-form-row">
           <label for="set-qcow2-compress" class="ui-form-label">QCOW2 이미지 압축 (-c)</label>
           <div class="ui-form-control credential-control">
             <select id="set-qcow2-compress" v-model="settingsForm.qcow2_compression_enabled">
@@ -2908,6 +3023,7 @@ import SortableTh from './components/SortableTh.vue'
 import TableFilterBar from './components/TableFilterBar.vue'
 import DashboardPieChart from './components/DashboardPieChart.vue'
 import SearchableSelect from './components/SearchableSelect.vue'
+import ImageMigrationView from './components/ImageMigrationView.vue'
 import { filterItems, sortItems, toggleSort } from './utils/tableSort'
 
 const scriptCategoryFilter = ref('ALL')
@@ -3089,9 +3205,9 @@ watch(
       return
     }
     const tabTitle = currentTabObj.value?.title
-    document.title = tabTitle ? `${tabTitle} | GlideStack` : 'GlideStack — P2V Migration Portal'
+    document.title = tabTitle ? `GlideStack — ${tabTitle}` : 'GlideStack — P2V Migration Portal'
   },
-  { immediate: false }
+  { immediate: true }
 )
 const userMenuRef = ref(null)
 const availableSkins = [
@@ -3486,8 +3602,81 @@ const newPlan = ref({
   cutover_mode: 'direct',
   max_downtime_seconds: 900,
   rollback_policy: 'READ_ONLY_UNTIL_VALIDATED',
+  selected_disk_ids: [],
+  target_volume_sizes_gib: {},
+  per_disk_streaming: true,
   idempotency_key: `p2v-plan-${Date.now()}`,
 })
+const planSourceDisks = ref([])
+
+function recommendedPlanDiskSizeGib(d) {
+  const maxVol = Number(settingsData.value.max_vm_volume_gib || 500)
+  const physGib = Math.max(10, Math.ceil((d.size_bytes || 0) / 1073741824))
+  if (physGib <= maxVol) return physGib
+  const usedGib = Math.ceil((d.used_bytes || 0) / 1073741824)
+  if (usedGib > 0) {
+    return Math.max(20, Math.min(maxVol, Math.max(usedGib + 20, Math.ceil(usedGib * 1.25))))
+  }
+  return maxVol
+}
+
+function isPlanDiskSelected(diskId) {
+  if (!Array.isArray(newPlan.value.selected_disk_ids) || newPlan.value.selected_disk_ids.length === 0) {
+    return true
+  }
+  return newPlan.value.selected_disk_ids.includes(diskId)
+}
+
+function togglePlanDiskSelection(diskId, checked) {
+  const allIds = planSourceDisks.value.map(d => d.id)
+  const current =
+    Array.isArray(newPlan.value.selected_disk_ids) && newPlan.value.selected_disk_ids.length > 0
+      ? [...newPlan.value.selected_disk_ids]
+      : [...allIds]
+  if (checked) {
+    if (!current.includes(diskId)) current.push(diskId)
+  } else {
+    const next = current.filter(id => id !== diskId)
+    if (next.length === 0) {
+      showNotice('최소 1개 이상의 디스크를 선택해야 합니다.', 'error')
+      return
+    }
+    newPlan.value.selected_disk_ids = next
+    return
+  }
+  newPlan.value.selected_disk_ids = current
+}
+
+function setPlanDiskTargetSize(diskId, rawVal) {
+  const maxVol = Number(settingsData.value.max_vm_volume_gib || 500)
+  const n = Math.max(10, Math.min(maxVol, Number(rawVal) || 10))
+  newPlan.value.target_volume_sizes_gib = {
+    ...(newPlan.value.target_volume_sizes_gib || {}),
+    [diskId]: n,
+  }
+}
+
+async function loadPlanSourceDisks(sourceId) {
+  if (!sourceId) {
+    planSourceDisks.value = []
+    return
+  }
+  try {
+    const dList = await apiRequest(`/sources/${sourceId}/disks`)
+    const internals = (Array.isArray(dList) ? dList : []).filter(d => d.is_internal !== false)
+    planSourceDisks.value = internals
+    if (!editingPlanId.value) {
+      newPlan.value.selected_disk_ids = internals.map(d => d.id)
+      const defaults = {}
+      internals.forEach(d => {
+        defaults[d.id] = recommendedPlanDiskSizeGib(d)
+      })
+      newPlan.value.target_volume_sizes_gib = defaults
+    }
+  } catch {
+    planSourceDisks.value = []
+  }
+}
 
 const harvesterEndpoints = computed(() =>
   Array.isArray(settingsData.value.harvester_endpoints) ? settingsData.value.harvester_endpoints : []
@@ -3718,6 +3907,7 @@ function onPlanSourceChange() {
     newPlan.value.required_level = 'crash-consistent'
     newPlan.value.allow_crash_consistent = true
   }
+  loadPlanSourceDisks(newPlan.value.source_id)
 }
 
 const rollbackForm = ref({
@@ -3741,6 +3931,9 @@ const settingsForm = ref({
   cutover_enforce_sod: false,
   qcow2_compression_enabled: true,
   staging_auto_cleanup_intermediates: true,
+  harvester_image_import_mode: 'auto',
+  max_backup_image_gib: 300,
+  max_vm_volume_gib: 500,
   windows_staging_smb_share: '',
   windows_staging_smb_local_path: '',
   windows_staging_smb_username: '',
@@ -3756,6 +3949,7 @@ const navTabs = computed(() => [
   { id: 'precheck', icon: 'precheck', label: 'Precheck', title: '호환성 및 복제 가능 여부 사전 검증', subtitle: 'Snapshot 여유 공간, BitLocker 제한, Firmware 보존 및 증분 복제 지원 여부 판정', badge: null },
   { id: 'wizard', icon: 'wizard', label: 'Migration Wizard', title: '마이그레이션 계획 생성 (Migration Plan)', subtitle: '대상 Harvester VM 설정, StorageClass, Hash-Delta/CBT 정책, 버전·Spec Hash 및 Idempotency-Key 적용', badge: plans.value.length, badgeClass: 'badge-info' },
   { id: 'jobs', icon: 'jobs', label: 'Migration Jobs', title: 'Migration Job 실행 및 Checkpoint 관리', subtitle: '16단계 파이프라인, Guest Adaptation(test/final), Pause/Resume/Retry/Cancel 및 구조화 로그', badge: jobs.value.length, badgeClass: 'badge-purple' },
+  { id: 'image-migration', icon: 'images', label: 'Image Migration', title: '이미지 파일 마이그레이션 (VHDX · VMDK · OVA)', subtitle: 'VHDX · VMDK · OVA 업로드/Staging → QCOW2 변환 → Infinitystack 이미지 등록 및 VM 자동 생성', badge: null },
   { id: 'adaptation', icon: 'adaptation', label: 'Adaptation Report', title: 'Guest Adaptation Engine 보고서 (FR-101~104)', subtitle: '원본 세대 불변 보장, Linux initramfs/GRUB · Windows DISM/BCD 적응 규칙 및 변경 Manifest 조회', badge: dashboard.value.adaptation_summary?.total || null, badgeClass: 'badge-purple' },
   { id: 'images', icon: 'images', label: 'Disk Images', title: 'QCOW2 디스크 이미지 변환 및 등록', subtitle: '안정된 Snapshot 전용 qemu-img 변환·비교(compare), Test/Final 이미지 분리 및 Harvester URL Import', badge: diskImages.value.length, badgeClass: 'badge-success' },
   { id: 'vms', icon: 'vms', label: 'Target VMs', title: '대상 가상머신 (Infinitystack Harvester)', subtitle: 'KubeVirt/Harvester VirtualMachine 프로비저닝, StorageClass, VirtIO 및 격리 네트워크 검증', badge: targetVms.value.length, badgeClass: 'badge-success' },
@@ -4269,6 +4463,7 @@ async function openCreatePlanModal() {
 async function openEditPlanModal(plan) {
   editingPlanId.value = plan.id
   const t = plan.target || {}
+  const dp = plan.disk_policy || {}
   const c = plan.consistency_policy || {}
   const r = plan.replication_policy || {}
   newPlan.value = {
@@ -4295,10 +4490,13 @@ async function openEditPlanModal(plan) {
     cutover_mode: r.cutover_mode === 'two_stage' ? 'two_stage' : 'direct',
     max_downtime_seconds: Number(r.max_downtime_seconds || 900),
     rollback_policy: r.rollback_policy || 'READ_ONLY_UNTIL_VALIDATED',
+    selected_disk_ids: Array.isArray(dp.selected_disk_ids) ? [...dp.selected_disk_ids] : [],
+    target_volume_sizes_gib: dp.target_volume_sizes_gib ? { ...dp.target_volume_sizes_gib } : {},
+    per_disk_streaming: Boolean(dp.per_disk_streaming),
     idempotency_key: `p2v-plan-${Date.now()}`,
   }
   showCreatePlanModal.value = true
-  await loadHarvesterResources()
+  await Promise.all([loadHarvesterResources(), loadPlanSourceDisks(plan.source_id)])
 }
 
 function closePlanModal() {
@@ -4316,6 +4514,9 @@ function openSettingsModal() {
     clear_windows_smb_password: false,
     qcow2_compression_enabled: settingsData.value.qcow2_compression_enabled !== false,
     staging_auto_cleanup_intermediates: settingsData.value.staging_auto_cleanup_intermediates !== false,
+    harvester_image_import_mode: settingsData.value.harvester_image_import_mode || 'auto',
+    max_backup_image_gib: Number(settingsData.value.max_backup_image_gib || 300),
+    max_vm_volume_gib: Number(settingsData.value.max_vm_volume_gib || 500),
   }
   showSettingsModal.value = true
 }
@@ -4353,6 +4554,15 @@ async function submitMigrationPlan() {
       },
       disk_policy: {
         include_internal_disks: true,
+        selected_disk_ids:
+          Array.isArray(newPlan.value.selected_disk_ids) && newPlan.value.selected_disk_ids.length > 0
+            ? newPlan.value.selected_disk_ids
+            : null,
+        target_volume_sizes_gib:
+          newPlan.value.target_volume_sizes_gib && Object.keys(newPlan.value.target_volume_sizes_gib).length > 0
+            ? newPlan.value.target_volume_sizes_gib
+            : null,
+        per_disk_streaming: Boolean(newPlan.value.per_disk_streaming),
         format: 'qcow2',
       },
       consistency_policy: {

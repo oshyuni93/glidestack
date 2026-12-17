@@ -450,6 +450,34 @@ def precheck_plan(
             f"Workload includes shared NFS storage ({wp['nfs_storage_gib']} GB), which is excluded from block P2V and requires separate file-level migration."
         )
 
+    # 9b. Backup image (<=300 GiB) & target VM volume (<=500 GiB) capacity guardrails
+    max_backup_gib = max(20, int(settings.max_backup_image_gib or 300))
+    max_vm_vol_gib = max(20, int(settings.max_vm_volume_gib or 500))
+    vol_overrides = disk_pol.get("target_volume_sizes_gib") or {}
+    for d in internal_disks:
+        used_gib = round((int(d.used_bytes or 0)) / (1024 ** 3), 1)
+        phys_gib = round((int(d.size_bytes or 0)) / (1024 ** 3), 1)
+        if used_gib > max_backup_gib:
+            issues.append(
+                f"디스크 '{d.device}' 실제 사용량({used_gib} GiB)이 백업 이미지 상한({max_backup_gib} GiB)을 초과합니다. "
+                f"데이터 정리·분리 후 재수집하거나, Plan에서 대상 디스크를 개별 선택(selected_disk_ids)하세요."
+            )
+        override_val = vol_overrides.get(d.id)
+        if override_val is not None:
+            try:
+                ov_gib = int(override_val)
+                if ov_gib > max_vm_vol_gib:
+                    issues.append(
+                        f"디스크 '{d.device}' 목표 VM 볼륨 크기({ov_gib} GiB)가 VM 볼륨 상한({max_vm_vol_gib} GiB)을 초과합니다."
+                    )
+            except (TypeError, ValueError):
+                pass
+        elif phys_gib > max_vm_vol_gib:
+            warnings.append(
+                f"디스크 '{d.device}' 물리 용량({phys_gib} GiB, 사용량 {used_gib} GiB)이 VM 볼륨 상한({max_vm_vol_gib} GiB)을 초과합니다. "
+                f"Harvester VM 볼륨은 최대 {max_vm_vol_gib} GiB로 자동 제한되며, 캡처 전 원본 파티션 축소(Resize-Partition / resize2fs) 또는 목표 볼륨 크기 재구성을 권장합니다."
+            )
+
     if issues:
         plan.precheck_status = "FAILED"
         plan.status = "BLOCKED"
@@ -460,9 +488,14 @@ def precheck_plan(
         plan.precheck_status = "PASSED"
         plan.status = "VALIDATED"
 
-    # 10. Detailed Design v1.1 Section 4 Staging 4D capacity reservation advisory & Cutover downtime model
+    # 10. Staging capacity advisory (reduced when per_disk_streaming or incremental disabled)
     total_disk_bytes = sum(int(d.size_bytes or 0) for d in internal_disks)
-    recommended_staging_bytes = total_disk_bytes * 4
+    used_disk_bytes = sum(int(d.used_bytes or d.size_bytes or 0) for d in internal_disks)
+    max_single_used = max((int(d.used_bytes or d.size_bytes or 0) for d in internal_disks), default=0)
+    if disk_pol.get("per_disk_streaming") or inc_req == "disabled":
+        recommended_staging_bytes = max_single_used * 2
+    else:
+        recommended_staging_bytes = min(total_disk_bytes * 4, used_disk_bytes * 3) if used_disk_bytes > 0 else total_disk_bytes * 4
 
     plan.precheck_details = {
         "cbt_verified": src.cbt_capable,

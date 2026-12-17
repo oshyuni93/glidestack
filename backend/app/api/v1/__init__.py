@@ -9,6 +9,7 @@ from app.api.v1.users import router as users_router
 from app.api.v1.scripts import router as scripts_router
 from app.api.v1.agents import router as agents_router
 from app.api.v1.adaptations import router as adaptations_router
+from app.api.v1.image_migrations import router as image_migrations_router
 
 api_v1_router = APIRouter(prefix="/api/v1")
 api_v1_router.include_router(sources_router)
@@ -21,4 +22,5 @@ api_v1_router.include_router(users_router)
 api_v1_router.include_router(scripts_router)
 api_v1_router.include_router(agents_router)
 api_v1_router.include_router(adaptations_router)
+api_v1_router.include_router(image_migrations_router)
 

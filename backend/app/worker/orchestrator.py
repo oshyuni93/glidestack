@@ -116,6 +116,33 @@ def _infer_disk_image_format(path_str: str) -> str:
     return "raw"
 
 
+def _compute_target_vm_disk_size_gib(disk: Optional[SourceDisk], disk_policy: Optional[Dict[str, Any]]) -> int:
+    """
+    Determine target Harvester VM PVC size (GiB) honoring per-disk overrides and capping at max_vm_volume_gib (default 500 GiB).
+    Prevents 2 TiB physical disks with <300 GiB used from requesting unprovisionable >500 GiB PVCs.
+    """
+    max_vol_gib = max(20, int(settings.max_vm_volume_gib or 500))
+    if not disk:
+        return min(10, max_vol_gib)
+    overrides = (disk_policy or {}).get("target_volume_sizes_gib") or {}
+    raw_override = overrides.get(disk.id)
+    if raw_override is not None:
+        try:
+            ov = int(raw_override)
+            if ov > 0:
+                return max(1, min(ov, max_vol_gib))
+        except (TypeError, ValueError):
+            pass
+    phys_gib = max(1, math.ceil((disk.size_bytes or 0) / (1024 ** 3))) if (disk.size_bytes or 0) > 0 else 10
+    if phys_gib <= max_vol_gib:
+        return phys_gib
+    used_gib = math.ceil((disk.used_bytes or 0) / (1024 ** 3)) if (disk.used_bytes or 0) > 0 else 0
+    if used_gib > 0:
+        recommended = max(used_gib + 20, int(math.ceil(used_gib * 1.25)))
+        return max(20, min(recommended, max_vol_gib))
+    return max_vol_gib
+
+
 def _resolve_existing_staged_generation(db: Session, job_id: str, disk_id: str) -> tuple[Optional[str], str, int]:
     """
     Resolve an existing staged generation image (.vhdx or .raw, gen2 -> gen1) for resume/retry.
@@ -1664,6 +1691,7 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
                     disk_id=img.disk_id,
                     image_stage="test",
                     local_file_path=img.staging_path or "",
+                    upload_mode=settings.harvester_image_import_mode,
                     progress_callback=_report_reg,
                 )
                 img.harvester_status = reg_res["status"]
@@ -1733,7 +1761,7 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
             if firmware.upper() == "PRESERVE":
                 firmware = source.firmware_type or "UEFI"
             disk_sizes_gib = [
-                max(1, math.ceil((d.size_bytes or 0) / (1024 ** 3))) if (d.size_bytes or 0) > 0 else 10
+                _compute_target_vm_disk_size_gib(d, plan.disk_policy)
                 for d in internal_disks
             ]
             image_scs = [
@@ -2310,6 +2338,7 @@ def execute_cutover_pipeline(
                         disk_id=s.disk_id,
                         image_stage="final",
                         local_file_path=qcow2_path,
+                        upload_mode=settings.harvester_image_import_mode,
                         progress_callback=lambda d, t, spd, sub: _report_fimp(int(max(1, t) * 0.5 + d * 0.5), max(1, t), spd, sub),
                     )
                     db.add(
@@ -2339,7 +2368,7 @@ def execute_cutover_pipeline(
                     final_image_names.append(h_img_name)
                     final_image_scs.append((((reg_res.get("manifest") or {}).get("status") or {}).get("storageClassName") or ""))
                     final_disk_sizes_gib.append(
-                        max(1, math.ceil((dsk.size_bytes or 0) / (1024 ** 3))) if (dsk and (dsk.size_bytes or 0) > 0) else 10
+                        _compute_target_vm_disk_size_gib(dsk, plan.disk_policy if plan else None)
                     )
             record_job_log(
                 db,
