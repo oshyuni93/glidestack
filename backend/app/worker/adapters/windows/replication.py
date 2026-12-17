@@ -590,6 +590,10 @@ $targetPath = '{remote_target}'
 $targetDir = '{temp_dir}'
 $targetFileName = [IO.Path]::GetFileName($targetPath)
 
+$sysModDir = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
+if ($env:PSModulePath -notlike "*$sysModDir*") {
+  $env:PSModulePath = "$sysModDir;$env:PSModulePath"
+}
 $hasStorageMod = $false
 try {
   Import-Module Storage -ErrorAction Stop
@@ -720,11 +724,14 @@ function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$ou
 }
 
 $tempMounts = @()
+$tempMountVolLetters = @()
 try {
-  # Helper to mount unlettered System Reserved / EFI boot partitions (excluding hidden Recovery partitions)
+  # Helper to mount unlettered System Reserved / EFI boot partitions (excluding hidden Recovery partitions).
+  # Uses Storage module when available, with a zero-module native mountvol.exe fallback so boot partitions are never skipped.
   $mountBootParts = {
     param([string[]]$baseTokens)
     $outTokens = @($baseTokens)
+    $mountedAny = $false
     if ($hasStorageMod -and ('{disk_number}' -match '^\d+$')) {
       try {
         $efiGuid = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'
@@ -744,6 +751,40 @@ try {
             Add-PartitionAccessPath -DiskNumber $bp.DiskNumber -PartitionNumber $bp.PartitionNumber -AccessPath $accessPath -ErrorAction Stop
             $script:tempMounts += [PSCustomObject]@{ DiskNumber = $bp.DiskNumber; PartitionNumber = $bp.PartitionNumber; AccessPath = $accessPath }
             $outTokens = @("${ltr}:") + $outTokens
+            $mountedAny = $true
+          }
+        }
+      } catch {}
+    }
+    if (-not $mountedAny -and ('{include_unlettered_boot}' -eq '1' -or ($baseTokens -contains 'C:'))) {
+      try {
+        $usedLetters = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 1).ToUpper() })
+        $freePool = @([char[]]('Z','Y','X','W','V','U','T','S','R','Q','P','O','N','M') | ForEach-Object { $_.ToString() } | Where-Object { $usedLetters -notcontains $_ })
+        $poolIdx = 0
+        $mvLines = @(& mountvol.exe 2>$null)
+        $unmountedGuids = @()
+        for ($mi = 0; $mi -lt $mvLines.Count; $mi++) {
+          $ln = ([string]$mvLines[$mi]).Trim()
+          if ($ln -match '^\\\\\?\\Volume\{[0-9a-fA-F-]+\}\\$') {
+            $nextLn = if ($mi + 1 -lt $mvLines.Count) { ([string]$mvLines[$mi + 1]).Trim() } else { '' }
+            if ($nextLn -match '^\*\*\*') {
+              $unmountedGuids += $ln
+            }
+          }
+        }
+        foreach ($vg in $unmountedGuids) {
+          if ($poolIdx -ge $freePool.Count) { break }
+          $ltr = $freePool[$poolIdx]
+          & mountvol.exe "${ltr}:" $vg 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            $isBootVol = (Test-Path "${ltr}:\bootmgr") -or (Test-Path "${ltr}:\Boot\BCD") -or (Test-Path "${ltr}:\EFI\Microsoft\Boot\bootmgfw.efi")
+            if ($isBootVol) {
+              $poolIdx++
+              $script:tempMountVolLetters += "${ltr}:"
+              $outTokens = @("${ltr}:") + $outTokens
+            } else {
+              & mountvol.exe "${ltr}:" /D 2>$null | Out-Null
+            }
           }
         }
       } catch {}
@@ -847,7 +888,10 @@ try {
   }
 } finally {
   foreach ($tm in $tempMounts) {
-    Remove-PartitionAccessPath -DiskNumber $tm.DiskNumber -PartitionNumber $tm.PartitionNumber -AccessPath $tm.AccessPath -ErrorAction SilentlyContinue
+    try { Remove-PartitionAccessPath -DiskNumber $tm.DiskNumber -PartitionNumber $tm.PartitionNumber -AccessPath $tm.AccessPath -ErrorAction SilentlyContinue } catch {}
+  }
+  foreach ($ml in $tempMountVolLetters) {
+    try { & mountvol.exe $ml /D 2>$null | Out-Null } catch {}
   }
 }
 if (-not (Test-Path $targetPath)) { throw "Disk2vhd completed but output file '$targetPath' was not found" }
