@@ -17,6 +17,7 @@ from app.worker.adapters.windows.winrm_client import (
     PowerShellExecutionPolicyError,
     build_powershell_file_command,
     is_poc_bypass_enabled,
+    is_powershell_policy_error,
     open_winrm_session,
     run_powershell,
 )
@@ -306,7 +307,11 @@ def _run_windows_capture_async_with_polling(
         f"}} catch {{\n"
         f"  $errMsg = $_.Exception.Message\n"
         f"  if (-not $errMsg) {{ $errMsg = ($_ | Out-String).Trim() }}\n"
-        f"  Write-FinalStatus @{{ state = 'failed'; error = $errMsg }}\n"
+        f"  $fqid = [string]$_.FullyQualifiedErrorId\n"
+        f"  $exType = if ($_.Exception) {{ $_.Exception.GetType().FullName }} else {{ '' }}\n"
+        f"  $lineNo = if ($_.InvocationInfo) {{ [int]$_.InvocationInfo.ScriptLineNumber }} else {{ 0 }}\n"
+        f"  $fullErr = if ($fqid -or $exType) {{ \"[$exType / $fqid @L$lineNo] $errMsg\" }} else {{ $errMsg }}\n"
+        f"  Write-FinalStatus @{{ state = 'failed'; error = $fullErr }}\n"
         f"  exit 1\n"
         f"}}\n"
         f"'@\n"
@@ -370,8 +375,10 @@ def _run_windows_capture_async_with_polling(
             ps_st = cur_stem_name.replace("'", "''")
             poll_ps = (
                 f"$ErrorActionPreference = 'SilentlyContinue'\n"
+                f"[Console]::OutputEncoding = [Text.Encoding]::UTF8\n"
+                f"$OutputEncoding = [Text.Encoding]::UTF8\n"
                 f"$stRaw = ''\n"
-                f"if (Test-Path '{ps_sf}') {{ $stRaw = Get-Content -Raw -Path '{ps_sf}' }}\n"
+                f"if (Test-Path '{ps_sf}') {{ $stRaw = Get-Content -Raw -Encoding UTF8 -Path '{ps_sf}' }}\n"
                 f"$alive = [bool](Get-Process -Id {bg_pid} -ErrorAction SilentlyContinue)\n"
                 f"$d2vAlive = [bool](Get-Process -Name 'disk2vhd64','disk2vhd' -ErrorAction SilentlyContinue)\n"
                 f"$tDir = '{ps_td}'; $tPath = '{ps_tp}'; $stem = '{ps_st}'\n"
@@ -432,6 +439,12 @@ def _run_windows_capture_async_with_polling(
 
             if state == "failed":
                 err_detail = str(status_obj.get("error") or "Unknown background capture error")
+                if is_powershell_policy_error(err_detail):
+                    raise PowerShellExecutionPolicyError(
+                        f"{POLICY_BLOCKED_ERROR_CODE}: Windows Disk2vhd background capture blocked by PowerShell policy: {err_detail}",
+                        exit_code=1,
+                        stderr=err_detail,
+                    )
                 raise RuntimeError(f"REPLICATION_FAILED: Windows Disk2vhd capture failed: {err_detail}")
 
             cur_size = max(int(poll_data.get("file_size_bytes") or 0), int(status_obj.get("bytes_written") or 0))
