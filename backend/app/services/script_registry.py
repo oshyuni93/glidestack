@@ -580,20 +580,36 @@ try {
   $res = Invoke-Disk2vhdAttempt $volTokens $targetPath $targetDir $stemName 180 900
 
   # Automatic fallback: if '*' stalled/failed (common on Windows 10/11 disks with OEM/WinRE Recovery partitions),
-  # retry using explicit lettered volumes + temporarily mounted EFI/System Reserved (skipping Recovery partitions).
-  if (-not $res.ok -and $hasStorageMod -and (-not $usedExplicitUpfront) -and ($volTokens -contains '*') -and ('{disk_number}' -match '^\d+$')) {
-    try {
-      $explicitLetters = @(
-        Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue |
-        Where-Object { $_.DriveLetter -and [int][char]$_.DriveLetter -ne 0 } |
-        ForEach-Object { "$($_.DriveLetter):" } |
-        Select-Object -Unique
-      )
-      if ($explicitLetters.Count -gt 0) {
-        $fallbackTokens = & $mountBootParts $explicitLetters
-        $res = Invoke-Disk2vhdAttempt $fallbackTokens $targetPath $targetDir $stemName 180 900
+  # retry using explicit lettered volumes (via Storage module if loaded, or pure .NET DriveInfo fallback).
+  if (-not $res.ok -and (-not $usedExplicitUpfront) -and ($volTokens -contains '*')) {
+    $explicitLetters = @()
+    if ($hasStorageMod -and ('{disk_number}' -match '^\d+$')) {
+      try {
+        $explicitLetters = @(
+          Get-Partition -DiskNumber ([int]'{disk_number}') -ErrorAction SilentlyContinue |
+          Where-Object { $_.DriveLetter -and [int][char]$_.DriveLetter -ne 0 } |
+          ForEach-Object { "$($_.DriveLetter):" } |
+          Select-Object -Unique
+        )
+      } catch {}
+    }
+    if ($explicitLetters.Count -eq 0) {
+      try {
+        $explicitLetters = @(
+          [IO.DriveInfo]::GetDrives() |
+          Where-Object { $_.DriveType -eq [IO.DriveType]::Fixed -and $_.IsReady -and $_.DriveFormat -eq 'NTFS' } |
+          ForEach-Object { $_.Name.TrimEnd('\') } |
+          Select-Object -Unique
+        )
+      } catch {}
+    }
+    if ($explicitLetters.Count -gt 0) {
+      $fallbackTokens = & $mountBootParts $explicitLetters
+      $res = Invoke-Disk2vhdAttempt $fallbackTokens $targetPath $targetDir $stemName 180 900
+      if (-not $res.ok) {
+        $res = Invoke-Disk2vhdAttempt (@('-c') + $fallbackTokens) $targetPath $targetDir $stemName 180 900
       }
-    } catch {}
+    }
   }
 
   # Automatic fallback #2: if VSS-based Disk2vhd stalled/failed (e.g. Disk2vhd 2.02 single-volume Usage popup
@@ -606,11 +622,7 @@ try {
   if (-not $res.ok) {
     $volDiag = ''
     try {
-      if ($hasStorageMod) {
-        $volDiag = (@(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object { "$($_.DriveLetter):$([math]::Round($_.SizeRemaining/1GB,1))GB_free" }) -join ', ')
-      } else {
-        $volDiag = (@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.DeviceID)$([math]::Round($_.FreeSpace/1GB,1))GB_free" }) -join ', ')
-      }
+      $volDiag = (@([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | ForEach-Object { "$($_.Name.TrimEnd('\'))$([math]::Round($_.AvailableFreeSpace/1GB,1))GB_free" }) -join ', ')
     } catch {}
     $vssEvts = ''
     try {
