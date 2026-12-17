@@ -234,3 +234,58 @@ Writer name: 'NTDS'
     ).read_text(encoding="utf-8")
     assert "build_powershell_file_command(" in rep_text
     assert "-ExecutionPolicy Bypass -File" not in rep_text
+
+
+def test_async_disk2vhd_early_exit_at_starting_classifies_restricted_policy_block(monkeypatch):
+    """Verify detached Disk2vhd runner exiting at state=starting on Restricted host raises SOURCE_POWERSHELL_POLICY_BLOCKED."""
+    import json
+    from app.worker.adapters.windows import replication as win_rep
+
+    monkeypatch.setattr(settings, "windows_powershell_policy_mode", "strict")
+    monkeypatch.setattr(settings, "windows_powershell_poc_bypass_approved", False)
+
+    calls = []
+
+    def _fake_run_ps(sess, script):
+        calls.append(script)
+        if "Win32_Process" in script:
+            return 0, json.dumps({
+                "mode": "async_launched",
+                "pid": 16196,
+                "status_file": r"C:\Temp\p2v_status.json",
+                "script_file": r"C:\Temp\p2v_cap.ps1",
+                "runner_file": r"C:\Temp\p2v_run.ps1",
+                "target_dir": r"C:\P2VTemp",
+                "target_path": r"C:\P2VTemp\000001.partial.vhdx",
+                "stem_name": "000001.partial",
+            }), ""
+        if "Get-ExecutionPolicy" in script:
+            return 0, "Restricted", ""
+        if "Remove-Item" in script:
+            return 0, "", ""
+        # Poll response: process exited immediately at state=starting, size=0
+        return 0, json.dumps({
+            "alive": False,
+            "disk2vhd_alive": False,
+            "file_size_bytes": 0,
+            "status": {"state": "starting", "bytes_written": 0},
+        }), ""
+
+    monkeypatch.setattr(win_rep, "run_powershell", _fake_run_ps)
+
+    with pytest.raises(PowerShellExecutionPolicyError) as exc_info:
+        win_rep._run_windows_capture_async_with_polling(
+            conn_info={},
+            session=MagicMock(),
+            capture_ps="Write-Output 'test'",
+            remote_target=r"C:\P2VTemp\000001.partial.vhdx",
+            temp_dir=r"C:\P2VTemp",
+            disk_size_bytes=10 * 1024 ** 3,
+            poll_interval_sec=0,
+        )
+
+    msg = str(exc_info.value)
+    assert POLICY_BLOCKED_ERROR_CODE in msg
+    assert "Restricted" in msg
+    assert classify_error_retryable(msg) is False
+

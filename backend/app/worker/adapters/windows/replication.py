@@ -13,7 +13,10 @@ from typing import Any, Dict, List, Optional
 from app.core.config import settings
 from app.services.script_registry import get_active_script, render_script_template
 from app.worker.adapters.windows.winrm_client import (
+    POLICY_BLOCKED_ERROR_CODE,
+    PowerShellExecutionPolicyError,
     build_powershell_file_command,
+    is_poc_bypass_enabled,
     open_winrm_session,
     run_powershell,
 )
@@ -461,6 +464,22 @@ def _run_windows_capture_async_with_polling(
                     pass
 
             if not poll_data.get("alive") and not poll_data.get("disk2vhd_alive"):
+                if state == "starting" and cur_size == 0 and not is_poc_bypass_enabled():
+                    host_ep = "Unknown"
+                    try:
+                        ep_rc, ep_out, _ = run_powershell(poll_sess, "(Get-ExecutionPolicy).ToString()")
+                        if ep_rc == 0 and ep_out:
+                            host_ep = ep_out.strip().splitlines()[-1].strip()
+                    except Exception:
+                        pass
+                    if host_ep.lower() in ("restricted", "allsigned"):
+                        raise PowerShellExecutionPolicyError(
+                            f"{POLICY_BLOCKED_ERROR_CODE}: Background Windows Disk2vhd runner (PID={bg_pid}) "
+                            f"exited at state=starting because host ExecutionPolicy is '{host_ep}' under strict mode. "
+                            f"Use signed scripts per organization policy or enable approved PoC mode "
+                            f"(WINDOWS_POWERSHELL_POLICY_MODE=poc_bypass & WINDOWS_POWERSHELL_POC_BYPASS_APPROVED=true).",
+                            exit_code=1,
+                        )
                 raise RuntimeError(
                     f"REPLICATION_FAILED: Background Windows Disk2vhd capture process (PID={bg_pid}) exited unexpectedly before completion (last_state={state}, last_size={cur_size}B)."
                 )
