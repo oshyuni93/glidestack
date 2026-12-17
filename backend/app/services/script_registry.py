@@ -367,8 +367,10 @@ $sc = Get-WmiObject Win32_ShadowCopy | Where-Object { $_.ID -eq $res.ShadowID }
         "content": r"""$ErrorActionPreference = 'Stop'
 if (-not (Test-Path '{disk2vhd_exe}')) { throw "Disk2vhd executable not found at {disk2vhd_exe}" }
 Get-Process -Name 'disk2vhd64','disk2vhd' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-New-Item -Path 'HKCU:\Software\Sysinternals\Disk2vhd' -Force | Out-Null
-New-ItemProperty -Path 'HKCU:\Software\Sysinternals\Disk2vhd' -Name 'EulaAccepted' -Value 1 -PropertyType DWord -Force | Out-Null
+try {
+  New-Item -Path 'HKCU:\Software\Sysinternals\Disk2vhd' -Force -ErrorAction SilentlyContinue | Out-Null
+  New-ItemProperty -Path 'HKCU:\Software\Sysinternals\Disk2vhd' -Name 'EulaAccepted' -Value 1 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
+} catch {}
 
 function Write-P2VStageStatus([hashtable]$obj) {
   if ($env:P2V_CAPTURE_STATUS_FILE) {
