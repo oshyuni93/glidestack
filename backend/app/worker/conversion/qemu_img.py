@@ -9,6 +9,10 @@ import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from app.core.config import settings
+from app.worker.conversion.disk_shrink import (
+    check_shrink_runtime_available,
+    shrink_qcow2_image_offline,
+)
 
 _QEMU_PCT_RE = re.compile(r"\((\d+(?:\.\d+)?)/100%\)")
 
@@ -124,6 +128,8 @@ def convert_image_to_qcow2(
     job_id: str = "",
     progress_callback: Optional[Callable[[int, int, float, str], None]] = None,
     compress: Optional[bool] = None,
+    shrink_target_gib: Optional[int] = None,
+    shrink_drop_trailing_recovery: bool = True,
 ) -> Dict[str, Any]:
     """
     PRD v1.1 & Detailed Design v1.1 Section 11:
@@ -151,6 +157,13 @@ def convert_image_to_qcow2(
     detected_format = source_format
     verified_virtual_size = virtual_size_bytes
     qemu_check_detail = "PASSED (No errors were found on the image)"
+    shrink_result_dict: Optional[Dict[str, Any]] = None
+    want_shrink = bool(shrink_target_gib and int(shrink_target_gib) > 0)
+    shrink_runtime_ok, shrink_runtime_msg = (
+        check_shrink_runtime_available() if want_shrink else (False, "")
+    )
+    # Only convert uncompressed on the first pass when we will actually attempt offline nbd shrink
+    initial_compress = use_compression and not (want_shrink and shrink_runtime_ok)
     src_size = max(1, os.path.getsize(source_image_path))
 
     def _emit(overall_pct: float, speed_mbps: float, sub_stage: str, total_b: Optional[int] = None) -> None:
@@ -177,7 +190,7 @@ def convert_image_to_qcow2(
                         )
 
             _emit(1.0, 0.0, "converting_qcow2")
-            compress_args = ["-c"] if use_compression else []
+            compress_args = ["-c"] if initial_compress else []
             cmd_convert = [
                 qemu_bin,
                 "convert",
@@ -276,6 +289,64 @@ def convert_image_to_qcow2(
                     )
             qemu_check_detail = "PASSED (qemu-img check + compare identical)"
 
+            # Optional staging-side offline shrink (NTFS / ext2-4) on the verified writable QCOW2
+            if want_shrink:
+                if not shrink_runtime_ok:
+                    shrink_result_dict = {
+                        "attempted": False,
+                        "shrunk": False,
+                        "skipped": True,
+                        "reason": shrink_runtime_msg,
+                        "original_virtual_bytes": verified_virtual_size,
+                        "final_virtual_bytes": verified_virtual_size,
+                    }
+                else:
+                    _emit(88.0, 0.0, "shrinking_disk")
+                    sr = shrink_qcow2_image_offline(
+                        qcow2_path=tmp_target_path,
+                        target_gib=int(shrink_target_gib or 0),
+                        drop_trailing_recovery=bool(shrink_drop_trailing_recovery),
+                    )
+                    shrink_result_dict = sr.to_dict()
+                    if sr.shrunk:
+                        # Re-verify QCOW2 structural integrity after shrink
+                        chk2 = subprocess.run(
+                            [qemu_bin, "check", "--output=json", tmp_target_path],
+                            capture_output=True,
+                            text=True,
+                            timeout=300,
+                        )
+                        if chk2.returncode != 0:
+                            raise RuntimeError(
+                                f"qemu-img check failed after offline shrink (rc={chk2.returncode}): "
+                                f"{chk2.stderr.strip() or chk2.stdout.strip()}"
+                            )
+                        qemu_check_detail = (
+                            f"PASSED (qemu-img check + compare + offline shrink "
+                            f"{round(sr.original_virtual_bytes / (1024 ** 3), 1)}GiB -> "
+                            f"{round(sr.final_virtual_bytes / (1024 ** 3), 1)}GiB)"
+                        )
+                    # If compression was requested, compress the (shrunk or unshrunk) QCOW2 now
+                    if use_compression:
+                        comp_tmp = f"{tmp_target_path}.comp.qcow2"
+                        try:
+                            comp_res = subprocess.run(
+                                [qemu_bin, "convert", "-c", "-f", "qcow2", "-O", "qcow2", tmp_target_path, comp_tmp],
+                                capture_output=True,
+                                text=True,
+                                timeout=settings.qemu_convert_timeout_seconds,
+                            )
+                            if comp_res.returncode == 0 and os.path.exists(comp_tmp):
+                                os.replace(comp_tmp, tmp_target_path)
+                            elif os.path.exists(comp_tmp):
+                                os.remove(comp_tmp)
+                        except Exception:
+                            if os.path.exists(comp_tmp):
+                                try:
+                                    os.remove(comp_tmp)
+                                except OSError:
+                                    pass
+
             info_out = inspect_image(tmp_target_path)
             if info_out:
                 if info_out.get("format") != "qcow2":
@@ -343,6 +414,7 @@ def convert_image_to_qcow2(
             "qemu_check_status": qemu_check_detail,
             "used_qemu_binary": used_real_qemu,
             "compressed": use_compression,
+            "shrink_result": shrink_result_dict,
             "commands_executed": [
                 f"qemu-img info --output=json {source_image_path}",
                 f"qemu-img convert {'-c ' if use_compression else ''}-f {detected_format} -O qcow2 {source_image_path} {tmp_target_path}",

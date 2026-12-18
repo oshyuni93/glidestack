@@ -27,6 +27,7 @@ from app.models.entities import (
     utc_now_iso,
 )
 from app.services.audit import record_audit_log
+from app.worker.conversion.disk_shrink import compute_disk_shrink_plan
 from app.worker.harvester.client import sanitize_k8s_name
 
 router = APIRouter(prefix="/mapping-profiles", tags=["Mapping Profiles & Bulk Plan"])
@@ -356,11 +357,18 @@ def bulk_create_migration_plans(
         )
         vol_overrides: Dict[str, int] = {}
         for d in disks:
-            phys_gib = max(10, math.ceil((d.size_bytes or 0) / (1024 ** 3)))
-            if phys_gib > max_vol_gib:
-                used_gib = math.ceil((d.used_bytes or 0) / (1024 ** 3)) if (d.used_bytes or 0) > 0 else 0
-                rec_gib = max(20, min(max(used_gib + 20, math.ceil(used_gib * 1.25)), max_vol_gib)) if used_gib > 0 else max_vol_gib
-                vol_overrides[d.id] = rec_gib
+            sp = compute_disk_shrink_plan(
+                disk_id=d.id,
+                device=d.device or d.id,
+                size_bytes=int(d.size_bytes or 0),
+                used_bytes=int(d.used_bytes or 0),
+                default_enabled=settings.disk_auto_shrink_enabled,
+                default_threshold_gib=settings.disk_auto_shrink_threshold_gib,
+                default_headroom_pct=settings.disk_auto_shrink_headroom_pct,
+                max_vm_volume_gib=max_vol_gib,
+            )
+            if sp.should_shrink:
+                vol_overrides[d.id] = sp.target_gib
 
         raw_vm = f"{prof.vm_name_prefix or ''}{src.hostname}{prof.vm_name_suffix or ''}"
         vm_name = sanitize_k8s_name(raw_vm)
@@ -392,6 +400,10 @@ def bulk_create_migration_plans(
             "selected_disk_ids": [d.id for d in disks] if disks else None,
             "target_volume_sizes_gib": vol_overrides or None,
             "per_disk_streaming": bool(prof.per_disk_streaming),
+            "auto_shrink_enabled": settings.disk_auto_shrink_enabled,
+            "auto_shrink_threshold_gib": settings.disk_auto_shrink_threshold_gib,
+            "auto_shrink_headroom_pct": settings.disk_auto_shrink_headroom_pct,
+            "auto_shrink_drop_trailing_recovery": settings.disk_auto_shrink_drop_trailing_recovery,
             "format": "qcow2",
         }
         cons_pol = {

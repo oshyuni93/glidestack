@@ -46,6 +46,7 @@ from app.worker.adaptation import GuestAdaptationEngine
 from app.worker.adapters import get_capture_adapter
 from app.worker.agent_grpc.client import AgentGrpcClient
 from app.worker.conversion.qemu_img import convert_image_to_qcow2
+from app.worker.conversion.disk_shrink import compute_disk_shrink_plan
 from app.worker.engine.base import get_replication_engine
 from app.worker.harvester.client import HarvesterAdapter, sanitize_k8s_name
 from app.worker.replication.hashmap import (
@@ -118,31 +119,40 @@ def _infer_disk_image_format(path_str: str) -> str:
     return "raw"
 
 
-def _compute_target_vm_disk_size_gib(disk: Optional[SourceDisk], disk_policy: Optional[Dict[str, Any]]) -> int:
+def _compute_target_vm_disk_size_gib(
+    disk: Optional[SourceDisk],
+    disk_policy: Optional[Dict[str, Any]],
+    actual_virtual_size_bytes: Optional[int] = None,
+) -> int:
     """
-    Determine target Harvester VM PVC size (GiB) honoring per-disk overrides and capping at max_vm_volume_gib (default 500 GiB).
-    Prevents 2 TiB physical disks with <300 GiB used from requesting unprovisionable >500 GiB PVCs.
+    Determine target Harvester VM PVC size (GiB) honoring:
+      1. Actual shrunk QCOW2 virtual size (when offline shrink reduced the image virtual size)
+      2. Per-disk manual overrides (`target_volume_sizes_gib`)
+      3. Auto-shrink policy (`>= 300 GiB` -> `ceil(used_gib * 1.30)`) capped at `max_vm_volume_gib` (default 500 GiB).
     """
     max_vol_gib = max(20, int(settings.max_vm_volume_gib or 500))
     if not disk:
+        if actual_virtual_size_bytes and actual_virtual_size_bytes > 0:
+            return max(1, min(math.ceil(actual_virtual_size_bytes / (1024 ** 3)), max_vol_gib))
         return min(10, max_vol_gib)
-    overrides = (disk_policy or {}).get("target_volume_sizes_gib") or {}
-    raw_override = overrides.get(disk.id)
-    if raw_override is not None:
-        try:
-            ov = int(raw_override)
-            if ov > 0:
-                return max(1, min(ov, max_vol_gib))
-        except (TypeError, ValueError):
-            pass
-    phys_gib = max(1, math.ceil((disk.size_bytes or 0) / (1024 ** 3))) if (disk.size_bytes or 0) > 0 else 10
-    if phys_gib <= max_vol_gib:
-        return phys_gib
-    used_gib = math.ceil((disk.used_bytes or 0) / (1024 ** 3)) if (disk.used_bytes or 0) > 0 else 0
-    if used_gib > 0:
-        recommended = max(used_gib + 20, int(math.ceil(used_gib * 1.25)))
-        return max(20, min(recommended, max_vol_gib))
-    return max_vol_gib
+    plan_info = compute_disk_shrink_plan(
+        disk_id=disk.id,
+        device=getattr(disk, "device", None) or disk.id,
+        size_bytes=int(disk.size_bytes or 0),
+        used_bytes=int(disk.used_bytes or 0),
+        disk_policy=disk_policy,
+        default_enabled=settings.disk_auto_shrink_enabled,
+        default_threshold_gib=settings.disk_auto_shrink_threshold_gib,
+        default_headroom_pct=settings.disk_auto_shrink_headroom_pct,
+        max_vm_volume_gib=max_vol_gib,
+    )
+    target_gib = plan_info.target_gib
+    if actual_virtual_size_bytes and actual_virtual_size_bytes > 0:
+        actual_gib = max(1, math.ceil(actual_virtual_size_bytes / (1024 ** 3)))
+        # Match actual shrunk virtual size when it is smaller than physical size; never undersize below actual image virtual-size (within max_vol_gib)
+        if actual_gib <= max_vol_gib:
+            return max(target_gib, actual_gib) if actual_gib < plan_info.physical_gib else target_gib
+    return target_gib
 
 
 def _resolve_existing_staged_generation(db: Session, job_id: str, disk_id: str) -> tuple[Optional[str], str, int]:
@@ -464,6 +474,8 @@ def _format_step_progress_message(
         return f"{prefix} QCOW2 구조 무결성 검사 중 (qemu-img check, {disk_pct:.1f}%)"
     if sub_stage == "comparing_qcow2":
         return f"{prefix} 원본↔QCOW2 논리 블록 비교 검증 중 ({disk_pct:.1f}%){spd_suffix}"
+    if sub_stage == "shrinking_disk":
+        return f"{prefix} 스테이징 디스크 오프라인 용량 최적화(축소) 중 ({disk_pct:.1f}%)"
     if sub_stage == "hashing_qcow2":
         return f"{prefix} 최종 QCOW2 SHA-256 체크섬 계산 중 ({disk_pct:.1f}%){spd_suffix}"
     if sub_stage == "preparing_harvester_image":
@@ -1570,6 +1582,23 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
                     disk_idx=dsk_idx,
                     disk_count=conv_disk_count,
                 )
+                shrink_plan = compute_disk_shrink_plan(
+                    disk_id=dsk.id,
+                    device=dsk.device or dsk.id,
+                    size_bytes=int(dsk.size_bytes or 0),
+                    used_bytes=int(dsk.used_bytes or 0),
+                    disk_policy=plan.disk_policy,
+                    default_enabled=settings.disk_auto_shrink_enabled,
+                    default_threshold_gib=settings.disk_auto_shrink_threshold_gib,
+                    default_headroom_pct=settings.disk_auto_shrink_headroom_pct,
+                    max_vm_volume_gib=settings.max_vm_volume_gib,
+                )
+                drop_recovery = bool(
+                    (plan.disk_policy or {}).get(
+                        "auto_shrink_drop_trailing_recovery",
+                        settings.disk_auto_shrink_drop_trailing_recovery,
+                    )
+                )
                 conv_res = convert_image_to_qcow2(
                     source_image_path=work_path,
                     target_qcow2_path=qcow2_path,
@@ -1579,7 +1608,31 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
                     job_id=job.id,
                     progress_callback=_report_conv,
                     compress=settings.qcow2_compression_enabled,
+                    shrink_target_gib=(shrink_plan.target_gib if shrink_plan.should_shrink else None),
+                    shrink_drop_trailing_recovery=drop_recovery,
                 )
+                sr_info = conv_res.get("shrink_result")
+                if sr_info:
+                    record_job_log(
+                        db,
+                        job_id=job.id,
+                        step_id=JobStepType.CONVERSION.value,
+                        source_id=source.id,
+                        disk_id=dsk.id,
+                        component="disk-shrink",
+                        event_code="DISK_SHRINK_COMPLETED" if sr_info.get("shrunk") else "DISK_SHRINK_SKIPPED",
+                        level="INFO" if sr_info.get("shrunk") else "WARN",
+                        message=(
+                            f"Offline disk shrink succeeded for {dsk.device} ({sr_info.get('filesystem_type')}): "
+                            f"{round((sr_info.get('original_virtual_bytes') or 0) / (1024 ** 3), 1)} GiB -> "
+                            f"{round((sr_info.get('final_virtual_bytes') or 0) / (1024 ** 3), 1)} GiB "
+                            f"(target={shrink_plan.target_gib} GiB, dropped_recovery={sr_info.get('dropped_trailing_partitions') or []})."
+                            if sr_info.get("shrunk")
+                            else f"Offline disk shrink skipped for {dsk.device} (target={shrink_plan.target_gib} GiB): {sr_info.get('reason')}"
+                        ),
+                        duration_ms=int(sr_info.get("duration_ms") or 0),
+                        trace_id=job.trace_id,
+                    )
                 # Reclaim adaptation work copy immediately once QCOW2 passes qemu-img check
                 freed_work_bytes = 0
                 if (
@@ -1762,8 +1815,13 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
             firmware = t_cfg.get("firmware") or source.firmware_type or "UEFI"
             if firmware.upper() == "PRESERVE":
                 firmware = source.firmware_type or "UEFI"
+            img_by_disk = {img.disk_id: img for img in images}
             disk_sizes_gib = [
-                _compute_target_vm_disk_size_gib(d, plan.disk_policy)
+                _compute_target_vm_disk_size_gib(
+                    d,
+                    plan.disk_policy,
+                    actual_virtual_size_bytes=(img_by_disk[d.id].virtual_size_bytes if d.id in img_by_disk else None),
+                )
                 for d in internal_disks
             ]
             image_scs = [
@@ -2314,6 +2372,27 @@ def execute_cutover_pipeline(
                     )
                     qcow2_filename = f"{job.id}-{s.disk_id}-final-g{final_gen_num}.qcow2"
                     qcow2_path = os.path.join(settings.staging_storage_path, job.id, qcow2_filename)
+                    final_shrink_plan = (
+                        compute_disk_shrink_plan(
+                            disk_id=dsk.id,
+                            device=dsk.device or dsk.id,
+                            size_bytes=int(dsk.size_bytes or 0),
+                            used_bytes=int(dsk.used_bytes or 0),
+                            disk_policy=(plan.disk_policy if plan else None),
+                            default_enabled=settings.disk_auto_shrink_enabled,
+                            default_threshold_gib=settings.disk_auto_shrink_threshold_gib,
+                            default_headroom_pct=settings.disk_auto_shrink_headroom_pct,
+                            max_vm_volume_gib=settings.max_vm_volume_gib,
+                        )
+                        if dsk
+                        else None
+                    )
+                    final_drop_recovery = bool(
+                        ((plan.disk_policy if plan else None) or {}).get(
+                            "auto_shrink_drop_trailing_recovery",
+                            settings.disk_auto_shrink_drop_trailing_recovery,
+                        )
+                    )
                     conv_res = convert_image_to_qcow2(
                         source_image_path=work_path,
                         target_qcow2_path=qcow2_path,
@@ -2323,6 +2402,12 @@ def execute_cutover_pipeline(
                         job_id=job.id,
                         progress_callback=lambda d, t, spd, sub: _report_fimp(int(d * 0.5), max(1, t), spd, sub),
                         compress=settings.qcow2_compression_enabled,
+                        shrink_target_gib=(
+                            final_shrink_plan.target_gib
+                            if (final_shrink_plan and final_shrink_plan.should_shrink)
+                            else None
+                        ),
+                        shrink_drop_trailing_recovery=final_drop_recovery,
                     )
                     if settings.staging_auto_cleanup_intermediates and work_path and os.path.exists(work_path):
                         try:
@@ -2374,7 +2459,11 @@ def execute_cutover_pipeline(
                     final_image_names.append(h_img_name)
                     final_image_scs.append((((reg_res.get("manifest") or {}).get("status") or {}).get("storageClassName") or ""))
                     final_disk_sizes_gib.append(
-                        _compute_target_vm_disk_size_gib(dsk, plan.disk_policy if plan else None)
+                        _compute_target_vm_disk_size_gib(
+                            dsk,
+                            plan.disk_policy if plan else None,
+                            actual_virtual_size_bytes=conv_res.get("virtual_size_bytes"),
+                        )
                     )
             record_job_log(
                 db,

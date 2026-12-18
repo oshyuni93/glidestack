@@ -30,6 +30,7 @@ from app.services.audit import record_audit_log, record_job_event, record_job_lo
 from app.services.idempotency import check_idempotency_key, save_idempotency_key
 from app.services.outbox import create_outbox_task_event, dispatch_pending_outbox_events
 from app.services.runtime_settings import ensure_default_infinitystack_endpoint
+from app.worker.conversion.disk_shrink import compute_disk_shrink_plan
 from app.worker.harvester.client import is_valid_k8s_name, sanitize_k8s_name
 from app.worker.orchestrator import perform_source_discovery
 
@@ -450,13 +451,26 @@ def precheck_plan(
             f"Workload includes shared NFS storage ({wp['nfs_storage_gib']} GB), which is excluded from block P2V and requires separate file-level migration."
         )
 
-    # 9b. Backup image (<=300 GiB) & target VM volume (<=500 GiB) capacity guardrails
+    # 9b. Backup image (<=300 GiB), target VM volume (<=500 GiB), & >=300 GiB auto-shrink (used * 1.30) guardrails
     max_backup_gib = max(20, int(settings.max_backup_image_gib or 300))
     max_vm_vol_gib = max(20, int(settings.max_vm_volume_gib or 500))
     vol_overrides = disk_pol.get("target_volume_sizes_gib") or {}
+    disk_shrink_plans = []
     for d in internal_disks:
         used_gib = round((int(d.used_bytes or 0)) / (1024 ** 3), 1)
         phys_gib = round((int(d.size_bytes or 0)) / (1024 ** 3), 1)
+        sp = compute_disk_shrink_plan(
+            disk_id=d.id,
+            device=d.device or d.id,
+            size_bytes=int(d.size_bytes or 0),
+            used_bytes=int(d.used_bytes or 0),
+            disk_policy=disk_pol,
+            default_enabled=settings.disk_auto_shrink_enabled,
+            default_threshold_gib=settings.disk_auto_shrink_threshold_gib,
+            default_headroom_pct=settings.disk_auto_shrink_headroom_pct,
+            max_vm_volume_gib=max_vm_vol_gib,
+        )
+        disk_shrink_plans.append(sp.to_dict())
         if used_gib > max_backup_gib:
             issues.append(
                 f"디스크 '{d.device}' 실제 사용량({used_gib} GiB)이 백업 이미지 상한({max_backup_gib} GiB)을 초과합니다. "
@@ -472,10 +486,15 @@ def precheck_plan(
                     )
             except (TypeError, ValueError):
                 pass
+        elif sp.should_shrink:
+            warnings.append(
+                f"디스크 '{d.device}' 자동 볼륨 최적화 적용 예정: 원본 {sp.physical_gib} GiB → 예상 {sp.target_gib} GiB "
+                f"(실제 사용량 {sp.used_gib} GiB + {sp.headroom_pct}% 여유, 약 {sp.saved_gib} GiB 절감 / 스테이징 오프라인 축소, 원본 서버 무영향)."
+            )
         elif phys_gib > max_vm_vol_gib:
             warnings.append(
                 f"디스크 '{d.device}' 물리 용량({phys_gib} GiB, 사용량 {used_gib} GiB)이 VM 볼륨 상한({max_vm_vol_gib} GiB)을 초과합니다. "
-                f"Harvester VM 볼륨은 최대 {max_vm_vol_gib} GiB로 자동 제한되며, 캡처 전 원본 파티션 축소(Resize-Partition / resize2fs) 또는 목표 볼륨 크기 재구성을 권장합니다."
+                f"자동 볼륨 축소(사용량 +30%)를 활성화하거나 목표 볼륨 크기를 재구성하세요."
             )
 
     if issues:
@@ -505,6 +524,7 @@ def precheck_plan(
         "firmware_match": tgt_fw == "PRESERVE" or tgt_fw == src_fw,
         "storage_class": t_cfg.get("storage_class") or settings.default_storage_class,
         "recommended_staging_bytes_4d": recommended_staging_bytes,
+        "disk_shrink_plans": disk_shrink_plans,
         "issues": issues,
         "warnings": warnings,
     }

@@ -82,6 +82,15 @@ class Settings(BaseModel):
     )  # auto (prefer URL download when reachable) | download | upload
     max_backup_image_gib: int = int(os.getenv("MAX_BACKUP_IMAGE_GIB", "300"))
     max_vm_volume_gib: int = int(os.getenv("MAX_VM_VOLUME_GIB", "500"))
+    # Staging-side offline disk shrink policy (for >=300 GiB disks -> used * 1.30)
+    disk_auto_shrink_enabled: bool = (
+        os.getenv("DISK_AUTO_SHRINK_ENABLED", "true").lower() == "true"
+    )
+    disk_auto_shrink_threshold_gib: int = int(os.getenv("DISK_AUTO_SHRINK_THRESHOLD_GIB", "300"))
+    disk_auto_shrink_headroom_pct: int = int(os.getenv("DISK_AUTO_SHRINK_HEADROOM_PCT", "30"))
+    disk_auto_shrink_drop_trailing_recovery: bool = (
+        os.getenv("DISK_AUTO_SHRINK_DROP_TRAILING_RECOVERY", "true").lower() == "true"
+    )
 
     # Worker identity & lease settings
     worker_id: str = os.getenv("WORKER_ID", f"p2v-worker-{os.getpid()}")

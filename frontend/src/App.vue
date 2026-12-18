@@ -2218,6 +2218,13 @@
                       백업 상한({{ settingsData.max_backup_image_gib || 300 }}GiB) 초과
                     </span>
                     <span
+                      v-else-if="newPlan.auto_shrink_enabled && Math.ceil((d.size_bytes || 0) / 1073741824) >= Number(newPlan.auto_shrink_threshold_gib || 300) && recommendedPlanDiskSizeGib(d) <= Math.ceil((d.size_bytes || 0) / 1073741824) - 5"
+                      class="badge badge-info"
+                      style="margin-left: 0.3rem;"
+                    >
+                      자동 축소 → {{ recommendedPlanDiskSizeGib(d) }}GiB (사용+{{ newPlan.auto_shrink_headroom_pct || 30 }}%)
+                    </span>
+                    <span
                       v-else-if="Math.ceil((d.size_bytes || 0) / 1073741824) > (settingsData.max_vm_volume_gib || 500)"
                       class="badge badge-warn"
                       style="margin-left: 0.3rem;"
@@ -2244,8 +2251,36 @@
                 <input id="plan-per-disk-stream" v-model="newPlan.per_disk_streaming" type="checkbox" />
                 <span>저용량 Staging 모드 (디스크별 개별 백업·등록 및 즉시 정리 권장)</span>
               </label>
+              <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-top: 0.2rem;">
+                <label for="plan-auto-shrink" class="ui-form-check-inline" style="justify-content: flex-start;">
+                  <input id="plan-auto-shrink" v-model="newPlan.auto_shrink_enabled" type="checkbox" @change="recomputePlanDiskTargetSizes" />
+                  <span>대용량 디스크 자동 볼륨 축소 (원본 무영향, 스테이징 오프라인 축소)</span>
+                </label>
+                <div v-if="newPlan.auto_shrink_enabled" style="display: flex; align-items: center; gap: 0.35rem; font-size: 0.74rem; color: var(--font-desc-color);">
+                  <span>기준(GiB):</span>
+                  <input
+                    v-model.number="newPlan.auto_shrink_threshold_gib"
+                    aria-label="자동 볼륨 축소 기준 크기 (GiB)"
+                    type="number"
+                    min="20"
+                    max="4096"
+                    style="width: 72px; padding: 0.2rem 0.4rem;"
+                    @change="recomputePlanDiskTargetSizes"
+                  />
+                  <span>여유율(%):</span>
+                  <input
+                    v-model.number="newPlan.auto_shrink_headroom_pct"
+                    aria-label="자동 볼륨 축소 여유율 (%)"
+                    type="number"
+                    min="10"
+                    max="100"
+                    style="width: 62px; padding: 0.2rem 0.4rem;"
+                    @change="recomputePlanDiskTargetSizes"
+                  />
+                </div>
+              </div>
               <div class="pem-upload-hint">
-                대용량 서버(300 GiB 이상)는 OS 디스크와 데이터 디스크를 체크박스로 나눠 개별 Plan으로 마이그레이션하면 Staging 용량과 소요 시간을 크게 단축할 수 있습니다. (백업 ≤ {{ settingsData.max_backup_image_gib || 300 }} GiB, VM 볼륨 ≤ {{ settingsData.max_vm_volume_gib || 500 }} GiB)
+                {{ newPlan.auto_shrink_threshold_gib || 300 }} GiB 이상 디스크는 스테이징 단계에서 실제 사용량 + {{ newPlan.auto_shrink_headroom_pct || 30 }}% 크기로 NTFS/ext4 파일시스템·파티션·QCOW2 가상 용량을 자동 축소합니다. (원본 서버 무영향 / XFS·축소 불가 구성은 자동 폴백, VM 볼륨 ≤ {{ settingsData.max_vm_volume_gib || 500 }} GiB)
               </div>
             </div>
           </div>
@@ -3618,6 +3653,10 @@ const newPlan = ref({
   selected_disk_ids: [],
   target_volume_sizes_gib: {},
   per_disk_streaming: true,
+  auto_shrink_enabled: true,
+  auto_shrink_threshold_gib: 300,
+  auto_shrink_headroom_pct: 30,
+  auto_shrink_drop_trailing_recovery: true,
   idempotency_key: `p2v-plan-${Date.now()}`,
 })
 const planSourceDisks = ref([])
@@ -3625,12 +3664,27 @@ const planSourceDisks = ref([])
 function recommendedPlanDiskSizeGib(d) {
   const maxVol = Number(settingsData.value.max_vm_volume_gib || 500)
   const physGib = Math.max(10, Math.ceil((d.size_bytes || 0) / 1073741824))
-  if (physGib <= maxVol) return physGib
   const usedGib = Math.ceil((d.used_bytes || 0) / 1073741824)
+  const shrinkOn = newPlan.value.auto_shrink_enabled !== false
+  const thresholdGib = Math.max(20, Number(newPlan.value.auto_shrink_threshold_gib || 300))
+  const headroomPct = Math.max(10, Math.min(100, Number(newPlan.value.auto_shrink_headroom_pct || 30)))
+  if (shrinkOn && physGib >= thresholdGib && usedGib > 0) {
+    const rawTarget = Math.ceil(usedGib * (1 + headroomPct / 100))
+    return Math.max(20, Math.min(maxVol, physGib, rawTarget))
+  }
+  if (physGib <= maxVol) return physGib
   if (usedGib > 0) {
-    return Math.max(20, Math.min(maxVol, Math.max(usedGib + 20, Math.ceil(usedGib * 1.25))))
+    return Math.max(20, Math.min(maxVol, Math.ceil(usedGib * (1 + headroomPct / 100))))
   }
   return maxVol
+}
+
+function recomputePlanDiskTargetSizes() {
+  const defaults = {}
+  planSourceDisks.value.forEach(d => {
+    defaults[d.id] = recommendedPlanDiskSizeGib(d)
+  })
+  newPlan.value.target_volume_sizes_gib = defaults
 }
 
 function isPlanDiskSelected(diskId) {
@@ -4507,6 +4561,10 @@ async function openEditPlanModal(plan) {
     selected_disk_ids: Array.isArray(dp.selected_disk_ids) ? [...dp.selected_disk_ids] : [],
     target_volume_sizes_gib: dp.target_volume_sizes_gib ? { ...dp.target_volume_sizes_gib } : {},
     per_disk_streaming: Boolean(dp.per_disk_streaming),
+    auto_shrink_enabled: dp.auto_shrink_enabled !== false,
+    auto_shrink_threshold_gib: Number(dp.auto_shrink_threshold_gib || 300),
+    auto_shrink_headroom_pct: Number(dp.auto_shrink_headroom_pct || 30),
+    auto_shrink_drop_trailing_recovery: dp.auto_shrink_drop_trailing_recovery !== false,
     idempotency_key: `p2v-plan-${Date.now()}`,
   }
   showCreatePlanModal.value = true
@@ -4577,6 +4635,10 @@ async function submitMigrationPlan() {
             ? newPlan.value.target_volume_sizes_gib
             : null,
         per_disk_streaming: Boolean(newPlan.value.per_disk_streaming),
+        auto_shrink_enabled: newPlan.value.auto_shrink_enabled !== false,
+        auto_shrink_threshold_gib: Math.max(20, Number(newPlan.value.auto_shrink_threshold_gib || 300)),
+        auto_shrink_headroom_pct: Math.max(10, Math.min(100, Number(newPlan.value.auto_shrink_headroom_pct || 30))),
+        auto_shrink_drop_trailing_recovery: newPlan.value.auto_shrink_drop_trailing_recovery !== false,
         format: 'qcow2',
       },
       consistency_policy: {

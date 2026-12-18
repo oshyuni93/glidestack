@@ -5,6 +5,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openssh-client \
     curl \
     ca-certificates \
+    ntfs-3g \
+    e2fsprogs \
+    parted \
+    gdisk \
+    util-linux \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
