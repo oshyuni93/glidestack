@@ -1,6 +1,6 @@
 # GlideStack P2V Migration Platform (Infinitystack Harvester v1.8.2)
 
-기존 물리·가상 서버(Linux / Windows)의 운영체제와 내부 디스크를 **Infinitystack (Custom SUSE Harvester v1.8.2)** 가상머신으로 온라인 복제·변환·전환(Cutover)하는 웹 기반 마이그레이션 관리 플랫폼입니다.
+기존 물리·가상 서버(Linux / Windows)의 운영체제와 내부 디스크 또는 백업 이미지(`VHDX`/`VMDK`/`OVA`)를 **Infinitystack (Custom SUSE Harvester v1.8.2 · 다중 클러스터)** 가상머신으로 온라인 복제·오프라인 볼륨 최적화·변환·전환(Cutover)하는 웹 기반 마이그레이션 관리 플랫폼입니다.
 
 ---
 
@@ -8,82 +8,79 @@
 
 | 문서 종류 | 최신 버전 | 최종 갱신일 | 이전 보관 버전 |
 |---|---|---|---|
-| **제품 요구사항 정의서 (PRD)** | **[P2V_Migration_Platform_PRD_v1.3.md](./P2V_Migration_Platform_PRD_v1.3.md)** | 2026-12-07 | `P2V_Migration_Platform_PRD_v1.1.md`, `P2V_Migration_Platform_PRD_v1.2.md` |
-| **상세 설계서 (Detailed Design)** | **[P2V_Detailed_Design_v1.2.md](./P2V_Detailed_Design_v1.2.md)** | 2026-12-07 | `P2V_Detailed_Design_v1.0.md`, `P2V_Detailed_Design_v1.1.md` |
-| **사용자 매뉴얼 (User Manual)** | **[USER_MANUAL.md](./USER_MANUAL.md)** (v1.3) | 2026-12-07 | `USER_MANUAL_v1.2.md` |
+| **제품 요구사항 정의서 (PRD)** | **[P2V_Migration_Platform_PRD_v1.5.md](./P2V_Migration_Platform_PRD_v1.5.md)** | 2026-12-18 | `PRD_v1.1.md`, `v1.2.md`, `v1.3.md`, `v1.4.md` |
+| **상세 설계서 (Detailed Design)** | **[P2V_Detailed_Design_v1.4.md](./P2V_Detailed_Design_v1.4.md)** | 2026-12-18 | `Detailed_Design_v1.0.md`, `v1.1.md`, `v1.2.md`, `v1.3.md` |
+| **사용자 매뉴얼 (User Manual)** | **[USER_MANUAL.md](./USER_MANUAL.md)** (v1.4) / **[USER_MANUAL_v1.4.md](./USER_MANUAL_v1.4.md)** | 2026-12-18 | `USER_MANUAL_v1.2.md`, `USER_MANUAL_v1.3.md` |
 
 ---
 
-## 1. 아키텍처 및 프로젝트 구조
+## 1. 핵심 기능 하이라이트 (v1.5 / Design v1.4)
 
-PRD v1.3 및 Detailed Design v1.2의 핵심 설계 원칙에 따라 **Control Plane(FastAPI + PostgreSQL + Transactional Outbox)**과 **Execution Plane(Python Worker + OS Capture Adapters + `qemu-img` + Harvester Adapter + Optional Rust gRPC Engine)**을 명확히 분리하여 구현했습니다.
+- **다중 Infinitystack 클러스터 관리**: 복수의 Harvester API 엔드포인트 등록·기본 전환·클러스터별 동적 리소스 조회·URL Download 우선 등록(3× 가속) 및 Longhorn SHA-512 웹훅 호환.
+- **보호그룹(Wave) & 매핑 프로파일 일괄 Plan**: CIDR 서브넷 자동 네트워크 매핑, 최대 250대 서버 일괄 Plan 생성, Tier 순차·동시성 제한(`max_concurrency` 1~5, 기본 2)·장애 정책(`PAUSE_ON_FAILURE`/`CONTINUE_OTHERS`), 운영 VM 보호 모의(Test) VM 원클릭 일괄 정리.
+- **대용량 디스크 스테이징 오프라인 자동 볼륨 축소**: `>= 300 GiB` 디스크를 원본 서버 무영향으로 스테이징에서 `ceil(사용량 × 1.30)` 크기로 NTFS/ext4 오프라인 축소(`qemu-nbd`/`ntfsresize`/`resize2fs`/`parted`/`sgdisk -e`, XFS/미지원 시 안전 폴백).
+- **독립 이미지 마이그레이션**: `VHDX`/`VMDK`/`OVA` 8 MiB 청크 업로드 → QCOW2 변환 → Infinitystack 이미지 등록 → VM 자동 생성.
+- **Windows 보안 & 캡처 견고화**: 공통 `WindowsPowerShellExecutor`(`strict` 기본 / 이중 승인 `poc_bypass` / `SOURCE_POWERSHELL_POLICY_BLOCKED`), Disk2vhd `-c` 폴백·순수 `.NET DriveInfo`·`PSModulePath` 복원·`mountvol.exe` 부트 파티션 보존·SMB 직접 스테이징·WinRM 8-스레드 병렬 GZip 전송.
+- **스테이징 공간 전 생애주기 회수**: Linux Sparse + QCOW2 `-c` 압축 + 중간 작업본 즉시 회수 + Retry 시 `quarantine`/임시/구세대 자동 회수 + Step 16 완료 정리.
+
+---
+
+## 2. 아키텍처 및 프로젝트 구조
 
 ```text
 glidestack/
 ├── proto/
-│   └── p2v_replication_v1.proto       # Phase 3 Rust Replication Engine gRPC v1 계약
+│   └── p2v_replication_v1.proto                # Rust Replication Engine gRPC v1 계약
 ├── backend/
+│   ├── Dockerfile                              # Python 3.12 + qemu-utils + ntfs-3g + e2fsprogs + parted + gdisk
 │   ├── app/
-│   │   ├── core/
-│   │   │   ├── config.py              # 실행 모드(simulation/production), DB, Redis, Harvester 설정
-│   │   │   ├── database.py            # SQLAlchemy 2.0 (PostgreSQL & SQLite 폴백 지원)
-│   │   │   └── security.py            # JWT, 5종 RBAC 권한 통제, Credential 암호화, 로그 Secret 마스킹
-│   │   ├── models/
-│   │   │   └── entities.py            # PRD Section 13.1 전체 20개 테이블 + Idempotency 모델
-│   │   ├── schemas/
-│   │   │   └── api_schemas.py         # REST API 스키마 및 WorkerTaskMessage v1.0 규격
-│   │   ├── services/
-│   │   │   ├── audit.py               # 감사 로그 및 PRD Section 16.2 구조화 작업 로그 기록
-│   │   │   ├── idempotency.py         # Idempotency-Key 중복 실행 방지
-│   │   │   └── outbox.py              # Transactional Outbox 발행 및 Worker 디스패처
+│   │   ├── core/                               # config.py, database.py, security.py (6종 RBAC, AES-256-GCM)
+│   │   ├── models/entities.py                  # 전체 영속 테이블 (endpoints, mapping_profiles, protection_groups, image_migrations 등)
+│   │   ├── schemas/api_schemas.py              # REST API 스키마
+│   │   ├── services/                           # audit, idempotency, outbox, runtime_settings, worker_lease, protection_group_runner
 │   │   ├── worker/
-│   │   │   ├── celery_app.py          # Celery + Redis Task 엔트리포인트
-│   │   │   ├── orchestrator.py        # 13단계 Job 파이프라인, Checkpoint/Resume, 14단계 Cutover/Rollback
-│   │   │   ├── adapters/
-│   │   │   │   ├── base.py            # 공통 CaptureAdapter 추상 계약
-│   │   │   │   ├── linux/             # SSH Discovery, LVM/FS Snapshot, COW Overflow 감시, dm-era CBT
-│   │   │   │   └── windows/           # WinRM/PowerShell Discovery, VSS Writer 검증, Disk2vhd/CBT 분리
+│   │   │   ├── celery_app.py                   # Celery + Redis (24h visibility)
+│   │   │   ├── orchestrator.py                 # 16단계 Job 파이프라인, Direct 1-Pass / 2-Stage Cutover, 보호그룹 연동
+│   │   │   ├── image_migration.py              # VHDX/VMDK/OVA 독립 이미지 마이그레이션 워커
+│   │   │   ├── adapters/{linux,windows}/       # SSH Sparse/LVM/FS_FREEZE, WindowsPowerShellExecutor/VSS/Disk2vhd
 │   │   │   ├── conversion/
-│   │   │   │   └── qemu_img.py        # 안정된 Snapshot 전용 변환, .tmp.qcow2 원자적 전환 및 Checksum 검증
-│   │   │   ├── engine/
-│   │   │   │   └── base.py            # ReplicationEngine 인터페이스 (Python MVP 및 Rust gRPC v1 스텁)
-│   │   │   └── harvester/
-│   │   │       └── client.py          # Harvester v1.8.2 VirtualMachineImage(URL Import) 및 KubeVirt VM 생성
-│   │   ├── api/v1/                    # /api/v1/{sources,migration-plans,jobs,targets,cutover,dashboard}
-│   │   ├── seed.py                    # 초기 RBAC 계정 및 Linux/Windows 샘플 시나리오 시드 데이터
-│   │   └── main.py                    # FastAPI 애플리케이션 엔트리포인트
-│   └── tests/
-│       └── test_p2v_platform.py       # 단위 및 통합 테스트 스위트
-├── frontend/                          # Vue.js 3 + Vite (PRD Section 3.3.A 전체 12개 화면)
+│   │   │   │   ├── qemu_img.py                 # QCOW2 압축 변환, check, compare, 오프라인 축소 연동
+│   │   │   │   └── disk_shrink.py              # >=300 GiB NTFS/ext4 스테이징 오프라인 자동 축소 (used + 30%)
+│   │   │   └── harvester/client.py             # 다중 클러스터 라우팅, URL Download 우선/직접 업로드, Longhorn SHA-512 호환
+│   │   └── api/v1/                             # sources, migration_plans, mapping_profiles, protection_groups, image_migrations, jobs, targets, cutover, settings
+│   └── tests/                                  # pytest 단위/통합 테스트 스위트
+├── frontend/                                   # Vue.js 3 + Vite (SysMaster UI v3.0 & KRDS ERRORS: 0)
 │   ├── src/
-│   │   ├── api.js
 │   │   ├── App.vue
-│   │   ├── main.js
-│   │   └── style.css
-│   └── package.json
-├── docker-compose.yml                 # p2v-postgres, p2v-redis, p2v-api, p2v-worker, p2v-frontend
-└── start_local.sh                     # 로컬/폐쇄망 즉시 빌드 및 실행 스크립트
+│   │   └── components/                         # ProtectionGroupsView, ImageMigrationView, SearchableSelect, BrandLogo 등
+│   └── dist/                                   # 폐쇄망 프로덕션 번들
+├── docker-compose.yml                          # p2v-postgres, p2v-redis, p2v-api, p2v-worker (NBD), p2v-frontend
+└── start_local.sh                              # 로컬/폐쇄망 즉시 빌드 및 실행 스크립트
 ```
 
 ---
 
-## 2. 실행 및 테스트 방법
+## 3. 실행 및 테스트 방법
 
 ### A. 백엔드 단위/통합 테스트 실행
 ```bash
-cd /home/ubuntu/glidestack/backend
-PYTHONPATH=. /home/ubuntu/venv/bin/pytest -v
+cd /home/ubuntu/p2v-migration/glidestack/backend
+PYTHONPATH=. /home/ubuntu/venv/bin/pytest -q tests/test_disk_shrink.py tests/test_protection_groups_and_bulk_plans.py tests/test_windows_powershell_executor.py tests/test_windows_async_capture.py
 ```
 
-### B. 로컬 즉시 실행 (SQLite + 내장 Worker + Vue 3 프로덕션 번들 통합 서빙)
+### B. KRDS 접근성 감사 및 프론트엔드 빌드
 ```bash
-bash /home/ubuntu/glidestack/start_local.sh
+python3 .agents/skills/krds-a11y-audit/scripts/check_krds.py frontend
+cd frontend && npm run build
 ```
-- 실행 후 브라우저에서 `http://localhost:8000` (API 문서: `http://localhost:8000/docs`)로 접속할 수 있습니다.
-- 별도로 Vite 개발 서버를 띄우려면 `cd frontend && ./node_modules/.bin/vite --host 0.0.0.0 --port 5173`으로 실행할 수 있습니다.
 
 ### C. Docker Compose 배포 (PostgreSQL 16 + Redis 7 + FastAPI + Celery Worker + Nginx/Vue 3)
 ```bash
+# 1) 오프라인 디스크 축소용 호스트 NBD 커널 모듈 로드 (최초 1회)
+sudo modprobe nbd max_part=16
+echo "nbd" | sudo tee /etc/modules-load.d/nbd.conf
+echo "options nbd max_part=16" | sudo tee /etc/modprobe.d/nbd.conf
+
+# 2) 컨테이너 빌드 및 기동
 docker compose up --build -d
 ```
-
