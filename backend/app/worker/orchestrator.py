@@ -126,14 +126,21 @@ def _compute_target_vm_disk_size_gib(
 ) -> int:
     """
     Determine target Harvester VM PVC size (GiB) honoring:
-      1. Actual shrunk QCOW2 virtual size (when offline shrink reduced the image virtual size)
-      2. Per-disk manual overrides (`target_volume_sizes_gib`)
-      3. Auto-shrink policy (`>= 300 GiB` -> `ceil(used_gib * 1.30)`) capped at `max_vm_volume_gib` (default 500 GiB).
+      1. Harvester/Longhorn invariant: PVC size MUST be >= actual QCOW2 image virtual-size
+         (prevents permanent Unbound PVC / Unschedulable VM when offline shrink is skipped or unsupported).
+      2. Actual shrunk QCOW2 virtual size (when offline shrink reduced the image virtual size).
+      3. Per-disk manual overrides (`target_volume_sizes_gib`) and auto-shrink policy
+         (`>= 300 GiB` -> `ceil(used_gib * 1.30)`) capped at `max_vm_volume_gib` (default 500 GiB).
     """
     max_vol_gib = max(20, int(settings.max_vm_volume_gib or 500))
+    actual_gib = (
+        max(1, math.ceil(actual_virtual_size_bytes / (1024 ** 3)))
+        if (actual_virtual_size_bytes and actual_virtual_size_bytes > 0)
+        else 0
+    )
     if not disk:
-        if actual_virtual_size_bytes and actual_virtual_size_bytes > 0:
-            return max(1, min(math.ceil(actual_virtual_size_bytes / (1024 ** 3)), max_vol_gib))
+        if actual_gib > 0:
+            return actual_gib
         return min(10, max_vol_gib)
     plan_info = compute_disk_shrink_plan(
         disk_id=disk.id,
@@ -147,11 +154,11 @@ def _compute_target_vm_disk_size_gib(
         max_vm_volume_gib=max_vol_gib,
     )
     target_gib = plan_info.target_gib
-    if actual_virtual_size_bytes and actual_virtual_size_bytes > 0:
-        actual_gib = max(1, math.ceil(actual_virtual_size_bytes / (1024 ** 3)))
-        # Match actual shrunk virtual size when it is smaller than physical size; never undersize below actual image virtual-size (within max_vol_gib)
-        if actual_gib <= max_vol_gib:
-            return max(target_gib, actual_gib) if actual_gib < plan_info.physical_gib else target_gib
+    if actual_gib > 0:
+        # Harvester/Longhorn strictly requires PVC size >= image virtualSize.
+        # - When offline shrink succeeded (e.g. 1863 GiB -> 170 GiB): returns max(target_gib, 170) == 170 GiB.
+        # - When offline shrink was skipped/unsupported (still 1863 GiB): falls back to 1863 GiB so PVC binds cleanly.
+        return max(target_gib, actual_gib)
     return target_gib
 
 

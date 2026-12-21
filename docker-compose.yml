@@ -130,6 +130,7 @@ services:
     volumes:
       - staging_storage:/var/lib/p2v/staging
       - /dev:/dev
+      - /lib/modules:/lib/modules:ro
     privileged: true
     depends_on:
       p2v-postgres:

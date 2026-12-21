@@ -207,7 +207,11 @@ def compute_disk_shrink_plan(
 
 
 def check_shrink_runtime_available() -> Tuple[bool, str]:
-    """Verify required CLI tools and /dev/nbd* device availability inside p2v-worker."""
+    """Verify required CLI tools and /dev/nbd* device availability inside p2v-worker.
+
+    If /dev/nbd* is not yet present and `modprobe` is available (privileged container
+    with /lib/modules mounted), attempts `modprobe nbd max_part=16` automatically.
+    """
     required_bins = ["qemu-nbd", "qemu-img", "parted", "blkid"]
     missing = [b for b in required_bins if shutil.which(b) is None]
     if missing:
@@ -215,6 +219,14 @@ def check_shrink_runtime_available() -> Tuple[bool, str]:
     nbd_devs = sorted(glob.glob("/dev/nbd[0-9]*"))
     # Exclude partition nodes like /dev/nbd0p1
     nbd_roots = [d for d in nbd_devs if re.fullmatch(r"/dev/nbd\d+", d)]
+    if not nbd_roots and shutil.which("modprobe") is not None:
+        try:
+            _run_cmd(["modprobe", "nbd", "max_part=16"], timeout=15)
+            time.sleep(0.3)
+            nbd_devs = sorted(glob.glob("/dev/nbd[0-9]*"))
+            nbd_roots = [d for d in nbd_devs if re.fullmatch(r"/dev/nbd\d+", d)]
+        except Exception:
+            pass
     if not nbd_roots:
         return False, "No /dev/nbd* block devices available (load 'modprobe nbd max_part=16' on host and grant container access)"
     return True, f"ok ({len(nbd_roots)} nbd devices)"
@@ -438,10 +450,14 @@ def shrink_qcow2_image_offline(
     target_part_node = ""
     new_disk_bytes = orig_vsize
     table_type = "unknown"
+    used_kpartx = False
+    ntfs_double_force = False
 
     try:
-        # Probe partitions
+        # Probe partitions (try partprobe + partx so partition nodes appear reliably in containers)
         _run_cmd(["partprobe", nbd_dev], timeout=30)
+        if shutil.which("partx") is not None:
+            _run_cmd(["partx", "-u", nbd_dev], timeout=30)
         time.sleep(0.5)
 
         rc_p, out_p, err_p = _run_cmd(["parted", "-s", "-m", nbd_dev, "unit", "B", "print"], timeout=60)
@@ -472,13 +488,25 @@ def shrink_qcow2_image_offline(
         partitions_sorted = sorted(partitions, key=lambda p: p["start"])
         target_part = max(partitions_sorted, key=lambda p: p["size"])
         target_num = target_part["number"]
-        target_part_node = _wait_for_partition_node(nbd_dev, target_num) or f"{nbd_dev}p{target_num}"
+        target_part_node = _wait_for_partition_node(nbd_dev, target_num, timeout_s=5.0) or f"{nbd_dev}p{target_num}"
+        if not os.path.exists(target_part_node) and shutil.which("kpartx") is not None:
+            # Fallback when host loaded `modprobe nbd` without `max_part=16`: map partitions via device-mapper
+            rc_kp, _, _ = _run_cmd(["kpartx", "-av", nbd_dev], timeout=30)
+            if rc_kp == 0:
+                used_kpartx = True
+                time.sleep(0.5)
+                mapper_node = f"/dev/mapper/{os.path.basename(nbd_dev)}p{target_num}"
+                if os.path.exists(mapper_node):
+                    target_part_node = mapper_node
         if not os.path.exists(target_part_node):
             return DiskShrinkResult(
                 attempted=True,
                 shrunk=False,
                 skipped=True,
-                reason=f"Partition device {target_part_node} did not appear after qemu-nbd connect",
+                reason=(
+                    f"Partition device {target_part_node} did not appear after qemu-nbd connect "
+                    f"(ensure host loaded 'modprobe nbd max_part=16' or kpartx is available)"
+                ),
                 original_virtual_bytes=orig_vsize,
                 final_virtual_bytes=orig_vsize,
                 duration_ms=int((time.time() - started) * 1000),
@@ -541,6 +569,18 @@ def shrink_qcow2_image_offline(
                 ["ntfsresize", "--info", "--force", "--no-action", target_part_node],
                 timeout=600,
             )
+            if rc_ni != 0:
+                # VSS / Disk2vhd captures often leave the NTFS dirty bit or journal set on the staging copy.
+                # Clear dirty flag via ntfsfix -d (staging copy only) and retry with --force --force.
+                if shutil.which("ntfsfix") is not None:
+                    _run_cmd(["ntfsfix", "-d", target_part_node], timeout=120)
+                rc_ni2, out_ni2, err_ni2 = _run_cmd(
+                    ["ntfsresize", "--info", "--force", "--force", "--no-action", target_part_node],
+                    timeout=600,
+                )
+                if rc_ni2 == 0:
+                    rc_ni, out_ni, err_ni = rc_ni2, out_ni2, err_ni2
+                    ntfs_double_force = True
             if rc_ni != 0:
                 return DiskShrinkResult(
                     attempted=True,
@@ -630,29 +670,12 @@ def shrink_qcow2_image_offline(
                 duration_ms=int((time.time() - started) * 1000),
             )
 
-        # Drop trailing recovery/OEM partitions on staging copy if needed
-        for tp in reversed(trailing):
-            rc_rm, _, err_rm = _run_cmd(["parted", "-s", nbd_dev, "rm", str(tp["number"])], timeout=60)
-            if rc_rm == 0:
-                dropped_parts.append(tp["number"])
-            else:
-                return DiskShrinkResult(
-                    attempted=True,
-                    shrunk=False,
-                    skipped=True,
-                    reason=f"Failed to remove trailing recovery partition {tp['number']}: {err_rm.strip()[:200]}",
-                    original_virtual_bytes=orig_vsize,
-                    final_virtual_bytes=orig_vsize,
-                    filesystem_type=fs_type,
-                    target_partition=target_part_node,
-                    duration_ms=int((time.time() - started) * 1000),
-                )
-
-        # Shrink filesystem FIRST
+        # Shrink filesystem FIRST (before touching partition table so failures leave partition table intact)
         _emit(45, f"shrink_fs_{fs_type}")
         if fs_type == "ntfs":
+            ntfs_force_flags = ["--force", "--force"] if ntfs_double_force else ["--force"]
             rc_sh, out_sh, err_sh = _run_cmd(
-                ["ntfsresize", "--force", "--no-progress-bar", "--size", str(final_fs_bytes), target_part_node],
+                ["ntfsresize", *ntfs_force_flags, "--no-progress-bar", "--size", str(final_fs_bytes), target_part_node],
                 timeout=3600,
                 input_text="y\n",
             )
@@ -691,6 +714,30 @@ def shrink_qcow2_image_offline(
 
         # Shrink partition entry (leave 64 MiB cushion beyond FS end)
         _emit(75, "shrink_partition_table")
+        if used_kpartx and shutil.which("kpartx") is not None:
+            # Release device-mapper partition mappings before modifying partition table
+            _run_cmd(["kpartx", "-d", nbd_dev], timeout=30)
+            used_kpartx = False
+        if table_type == "gpt" and shutil.which("sgdisk") is not None:
+            # Ensure GPT backup header is consistent before parted rm/resizepart (avoids Fix/Ignore prompt)
+            _run_cmd(["sgdisk", "-e", nbd_dev], timeout=60)
+        # Drop trailing recovery/OEM partitions on staging copy if needed
+        for tp in reversed(trailing):
+            rc_rm, _, err_rm = _run_cmd(["parted", "-s", nbd_dev, "rm", str(tp["number"])], timeout=60)
+            if rc_rm == 0:
+                dropped_parts.append(tp["number"])
+            else:
+                return DiskShrinkResult(
+                    attempted=True,
+                    shrunk=False,
+                    skipped=True,
+                    reason=f"Failed to remove trailing recovery partition {tp['number']}: {err_rm.strip()[:200]}",
+                    original_virtual_bytes=orig_vsize,
+                    final_virtual_bytes=orig_vsize,
+                    filesystem_type=fs_type,
+                    target_partition=target_part_node,
+                    duration_ms=int((time.time() - started) * 1000),
+                )
         new_part_end_bytes = target_part["start"] + final_fs_bytes + (64 * MIB)
         rc_rp2, out_rp2, err_rp2 = _run_cmd(
             ["parted", "---pretend-input-tty", nbd_dev, "unit", "B", "resizepart", str(target_num), f"{new_part_end_bytes}B"],
@@ -727,6 +774,8 @@ def shrink_qcow2_image_offline(
                 duration_ms=int((time.time() - started) * 1000),
             )
     finally:
+        if used_kpartx and shutil.which("kpartx") is not None:
+            _run_cmd(["kpartx", "-d", nbd_dev], timeout=30)
         _run_cmd(["qemu-nbd", f"--disconnect={nbd_dev}"], timeout=60)
         time.sleep(0.5)
 

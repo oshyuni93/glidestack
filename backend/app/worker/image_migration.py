@@ -242,15 +242,12 @@ def execute_image_migration_job(job_id: str) -> Dict[str, Any]:
                     progress_callback=_on_conv_progress,
                 )
 
-            # Determine capped target volume size (<= max_vm_volume_gib, default 500 GiB)
+            # Determine target volume size (never smaller than actual image virtual-size so Harvester/Longhorn PVC binds)
             vsize_gib = max(1, math.ceil((conv_res.get("virtual_size_bytes") or 0) / (1024 ** 3)))
-            asize_gib = max(1, math.ceil((conv_res.get("actual_size_bytes") or 0) / (1024 ** 3)))
             if idx == 0 and int(job.target_volume_gib or 0) > 0:
-                vol_gib = max(10, min(int(job.target_volume_gib), max_vm_vol_gib))
-            elif vsize_gib <= max_vm_vol_gib:
-                vol_gib = max(10, vsize_gib)
+                vol_gib = max(10, int(job.target_volume_gib), vsize_gib)
             else:
-                vol_gib = max(20, min(max(asize_gib + 20, int(math.ceil(asize_gib * 1.25))), max_vm_vol_gib))
+                vol_gib = max(10, vsize_gib)
 
             converted_disks.append(
                 {

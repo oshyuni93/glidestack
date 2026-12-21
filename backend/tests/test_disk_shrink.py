@@ -12,6 +12,7 @@ from app.worker.conversion.disk_shrink import (
     _parse_ext_min_bytes,
     _parse_ntfsresize_min_bytes,
     _parse_parted_machine_output,
+    check_shrink_runtime_available,
     compute_disk_shrink_plan,
     shrink_qcow2_image_offline,
 )
@@ -218,3 +219,110 @@ def test_offline_shrink_ntfs_with_trailing_recovery_mocked():
     # Verify sgdisk -e and qemu-img resize --shrink were invoked
     assert any(c[:3] == ["qemu-img", "resize", "--shrink"] for c in executed)
     assert any(c[:2] == ["sgdisk", "-e"] for c in executed)
+
+
+def test_orchestrator_target_vm_disk_size_never_undersizes_when_shrink_skipped():
+    """Option A: If offline shrink was skipped (image virtualSize stays 1863 GiB),
+    PVC size MUST fall back to >= 1863 GiB instead of capping at target_gib (169 GiB)
+    or max_vm_volume_gib (500 GiB), so Harvester/Longhorn does not leave PVC Unbound.
+    """
+    disk = SimpleNamespace(
+        id="dsk-win-2tb",
+        device="C:",
+        size_bytes=1863 * GIB,
+        used_bytes=130 * GIB,
+    )
+    # Shrink skipped -> actual QCOW2 virtual size is still 1863 GiB
+    sz = _compute_target_vm_disk_size_gib(
+        disk,
+        {"auto_shrink_enabled": True},
+        actual_virtual_size_bytes=1863 * GIB,
+    )
+    assert sz == 1863
+
+    # Also verify disk=None path never undersizes below actual virtual size
+    sz_no_disk = _compute_target_vm_disk_size_gib(
+        None,
+        None,
+        actual_virtual_size_bytes=1863 * GIB,
+    )
+    assert sz_no_disk == 1863
+
+
+def test_check_shrink_runtime_auto_loads_nbd_module():
+    glob_calls = {"n": 0}
+
+    def fake_glob(pattern):
+        glob_calls["n"] += 1
+        return [] if glob_calls["n"] == 1 else ["/dev/nbd0", "/dev/nbd1"]
+
+    executed = []
+
+    def fake_run(cmd, **kwargs):
+        executed.append(cmd)
+        return 0, "", ""
+
+    with patch("app.worker.conversion.disk_shrink.shutil.which", return_value="/usr/sbin/mock"), \
+         patch("app.worker.conversion.disk_shrink.glob.glob", side_effect=fake_glob), \
+         patch("app.worker.conversion.disk_shrink._run_cmd", side_effect=fake_run), \
+         patch("app.worker.conversion.disk_shrink.time.sleep"):
+        ok, msg = check_shrink_runtime_available()
+
+    assert ok is True
+    assert "2 nbd" in msg
+    assert ["modprobe", "nbd", "max_part=16"] in executed
+
+
+def test_offline_shrink_ntfs_dirty_flag_and_kpartx_fallback():
+    orig_vsize = 1800 * GIB
+    part_start = 290 * 1024 * 1024
+    part_end = 1798 * GIB
+    parted_win = "\n".join(
+        [
+            "BYT;",
+            f"/dev/nbd0:{orig_vsize}B:unknown:512:512:gpt:Linux NBD:;",
+            "1:1048576B:273678335B:272629760B:fat32:EFI:boot, esp;",
+            f"2:{part_start}B:{part_end}B:{part_end - part_start}B:ntfs:OS:msftdata;",
+        ]
+    )
+    executed = []
+    ntfs_info_attempts = {"n": 0}
+
+    def fake_run(cmd, **kwargs):
+        executed.append(cmd)
+        if cmd[:2] == ["qemu-img", "info"]:
+            return 0, json.dumps({"virtual-size": orig_vsize}), ""
+        if cmd[0] == "parted" and "print" in cmd:
+            return 0, parted_win, ""
+        if cmd[0] == "blkid":
+            return 0, "ntfs\n", ""
+        if cmd[0] == "ntfsresize" and "--info" in cmd:
+            ntfs_info_attempts["n"] += 1
+            if ntfs_info_attempts["n"] == 1:
+                return 1, "", "Volume is scheduled for check."
+            return 0, f"You might resize at {120 * GIB} bytes", ""
+        return 0, "", ""
+
+    def fake_exists(path):
+        # /dev/nbd0p2 does not appear (simulating max_part=0), but /dev/mapper/nbd0p2 does after kpartx -av
+        return path == "/dev/mapper/nbd0p2"
+
+    with patch("app.worker.conversion.disk_shrink.check_shrink_runtime_available", return_value=(True, "ok")), \
+         patch("app.worker.conversion.disk_shrink._find_free_nbd_device", return_value="/dev/nbd0"), \
+         patch("app.worker.conversion.disk_shrink._wait_for_partition_node", return_value=None), \
+         patch("app.worker.conversion.disk_shrink.os.path.exists", side_effect=fake_exists), \
+         patch("app.worker.conversion.disk_shrink.shutil.which", return_value="/usr/bin/mock"), \
+         patch("app.worker.conversion.disk_shrink._run_cmd", side_effect=fake_run), \
+         patch("app.worker.conversion.disk_shrink.time.sleep"):
+        res = shrink_qcow2_image_offline(qcow2_path="/tmp/fake.qcow2", target_gib=182)
+
+    assert res.shrunk is True
+    assert res.target_partition == "/dev/mapper/nbd0p2"
+    assert ["kpartx", "-av", "/dev/nbd0"] in executed
+    assert ["kpartx", "-d", "/dev/nbd0"] in executed
+    assert ["ntfsfix", "-d", "/dev/mapper/nbd0p2"] in executed
+    # Verify actual ntfsresize shrink used double --force after ntfsfix retry
+    assert any(
+        c[0] == "ntfsresize" and c.count("--force") == 2 and "--size" in c
+        for c in executed
+    )
