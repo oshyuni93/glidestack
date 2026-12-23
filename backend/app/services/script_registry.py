@@ -583,15 +583,37 @@ try {
   }
 } catch {}
 
-# If capturing to a local temp path (not UNC SMB), auto-select a fixed NTFS drive with more free space when C: is tight (pure .NET DriveInfo, zero module dependency)
+$volTokens = @('{volumes_arg}' -split '\s+' | Where-Object { $_ -and $_.Trim().Length -gt 0 })
+if ($volTokens.Count -eq 0) { $volTokens = @('*') }
+$dedupInit = New-Object 'System.Collections.Generic.List[string]'
+$seenInit = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($vt in $volTokens) { if ($seenInit.Add($vt)) { $dedupInit.Add($vt) } }
+$volTokens = @($dedupInit)
+
 if ($targetPath -notmatch '^\\\\') {
   try {
     $origDrive = $targetPath.Substring(0, 1).ToUpper()
+    $captureDriveSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($vt in $volTokens) {
+      if ($vt -match '^([A-Za-z]):') { [void]$captureDriveSet.Add($Matches[1].ToUpper()) }
+    }
     $fixedDrives = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq [IO.DriveType]::Fixed -and $_.IsReady -and $_.DriveFormat -eq 'NTFS' })
     $origVol = $fixedDrives | Where-Object { $_.Name.Substring(0, 1).ToUpper() -eq $origDrive } | Select-Object -First 1
     $origFree = if ($origVol) { [int64]$origVol.AvailableFreeSpace } else { 0 }
     $needBytes = [Math]::Max([int64]21474836480, [int64]($diskUsedEst * 1.15))
-    if ($origFree -lt $needBytes) {
+
+    $bestNonSource = $fixedDrives |
+      Where-Object { (-not $captureDriveSet.Contains($_.Name.Substring(0, 1).ToUpper())) -and ([int64]$_.AvailableFreeSpace -ge $needBytes) } |
+      Sort-Object AvailableFreeSpace -Descending |
+      Select-Object -First 1
+
+    if ($bestNonSource) {
+      $bestLetter = $bestNonSource.Name.Substring(0, 1).ToUpper()
+      if ($bestLetter -ne $origDrive) {
+        $targetDir = "${bestLetter}:\P2VTemp"
+        $targetPath = Join-Path $targetDir $targetFileName
+      }
+    } elseif ($origFree -lt $needBytes) {
       $bestVol = $fixedDrives | Sort-Object AvailableFreeSpace -Descending | Select-Object -First 1
       if ($bestVol -and [int64]$bestVol.AvailableFreeSpace -gt $origFree) {
         $bestLetter = $bestVol.Name.Substring(0, 1).ToUpper()
@@ -611,9 +633,6 @@ Remove-Item -Path $targetPath -Force -ErrorAction SilentlyContinue
 
 Write-P2VStageStatus @{ state = 'capturing_vhdx'; target_dir = $targetDir; target_path = $targetPath; stem_name = $stemName; bytes_written = [int64]0; estimated_bytes = $diskUsedEst }
 
-$volTokens = @('{volumes_arg}' -split '\s+' | Where-Object { $_ -and $_.Trim().Length -gt 0 })
-if ($volTokens.Count -eq 0) { $volTokens = @('*') }
-
 function Find-Disk2vhdOutput([string]$dirPath, [string]$exactPath, [string]$prefix) {
   if (Test-Path $exactPath) {
     $it = Get-Item -Path $exactPath -ErrorAction SilentlyContinue
@@ -627,9 +646,15 @@ function Find-Disk2vhdOutput([string]$dirPath, [string]$exactPath, [string]$pref
 function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$outDir, [string]$prefix, [int]$stallTimeoutSec, [int]$growthStallTimeoutSec = 900) {
   Get-ChildItem -Path $outDir -Filter "${prefix}*.vhdx" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
   Remove-Item -Path $outFile -Force -ErrorAction SilentlyContinue
+  $cleanTokens = New-Object 'System.Collections.Generic.List[string]'
+  $seenTok = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  foreach ($tk in $tokens) {
+    $tTrim = ([string]$tk).Trim()
+    if ($tTrim -and $seenTok.Add($tTrim)) { $cleanTokens.Add($tTrim) }
+  }
   # EULA is accepted via HKCU:\Software\Sysinternals\Disk2vhd\EulaAccepted=1 above;
   # Disk2vhd CLI only accepts [-c] [-h] <drives|*> <vhdfile> and pops up a Usage dialog if an EULA flag is passed.
-  $argList = @($tokens) + @($outFile)
+  $argList = @($cleanTokens) + @($outFile)
   $proc = Start-Process -FilePath '{disk2vhd_exe}' -ArgumentList $argList -PassThru -NoNewWindow
   $null = $proc.Handle
   $waited = 0
