@@ -152,3 +152,45 @@ def test_vss_return_value_9_retries_and_succeeds():
     assert res["shadow_id"] == "{SHADOW-1234}"
     assert classify_vss_return_value(9)["retryable"] is True
     assert classify_vss_return_value(6)["retryable"] is False
+
+
+def test_vss_prioritizes_c_over_stale_or_temp_z_drive_letter():
+    """When disk_metadata.drive_letters contains ['Z:', 'C:'] (e.g. Z: from prior System Reserved mount),
+    vss.py must prioritize C:\\ ahead of Z:\\ instead of calling VSS on Z:\\.
+    """
+    captured_scripts = []
+
+    def fake_ps(session, script):
+        if "vssadmin list writers" in script:
+            return 0, HEALTHY_WRITERS_OUT, ""
+        captured_scripts.append(script)
+        return 0, json.dumps(
+            {
+                "strategy": "VSS_SNAPSHOT",
+                "shadow_id": "{SHADOW-C}",
+                "device_object": "\\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy2",
+                "volume_name": "C:\\",
+                "volume_guid": "\\\\?\\Volume{cccc}\\",
+            }
+        ), ""
+
+    prev_mode = settings.execution_mode
+    settings.execution_mode = "production"
+    try:
+        with patch("app.worker.adapters.windows.vss.get_active_script", side_effect=lambda k, d: d), \
+             patch("app.worker.adapters.windows.vss.open_winrm_session", return_value=object()), \
+             patch("app.worker.adapters.windows.vss.run_powershell", side_effect=fake_ps):
+            res = create_windows_vss_snapshot(
+                "src-win-1",
+                "dsk-win-0",
+                {
+                    "connection_info": {"ip": "10.0.0.10"},
+                    "disk_metadata": {"drive_letters": ["Z:", "C:"]},
+                },
+            )
+    finally:
+        settings.execution_mode = prev_mode
+
+    assert res["mechanism"] == "VSS"
+    assert captured_scripts and "C:\\,Z:\\" in captured_scripts[0]
+

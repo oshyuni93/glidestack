@@ -162,8 +162,17 @@ def create_windows_vss_snapshot(
     if settings.execution_mode == "production":
         conn_info = options.get("connection_info") or {}
         disk_meta = options.get("disk_metadata") or {}
-        drive_letters = disk_meta.get("drive_letters") or ["C:"]
-        volume = drive_letters[0].rstrip("\\") + "\\"
+        raw_letters = [
+            str(dl).strip().rstrip("\\")
+            for dl in (disk_meta.get("drive_letters") or ["C:"])
+            if str(dl).strip() and ":" in str(dl)
+        ]
+        if not raw_letters:
+            raw_letters = ["C:"]
+        # Prioritize C: first and avoid picking stale/temp mount letters (Z:, Y:, X:) ahead of real OS/Data letters
+        raw_letters.sort(key=lambda dl: (0 if dl.upper() == "C:" else (2 if dl.upper() in ("Z:", "Y:", "X:") else 1), dl.upper()))
+        volume = raw_letters[0] + "\\"
+        candidates_csv = ",".join(dl + "\\" for dl in raw_letters)
 
         session = open_winrm_session(conn_info)
         writers: List[Dict[str, str]] = []
@@ -179,63 +188,109 @@ def create_windows_vss_snapshot(
         eval_res = evaluate_vss_writers(writers, allow_crash_consistent=allow_crash)
 
         default_create_ps = r"""$ErrorActionPreference = 'Stop'
-$targetVol = '{volume}'
-$volObj = $null
+$rawCandidates = '{volume_candidates}'
+$candidates = @($rawCandidates -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+if ($candidates.Count -eq 0) { $candidates = @('{volume}') }
+
+$allVols = @()
 try {
   $allVols = @(Get-CimInstance -ClassName Win32_Volume -ErrorAction Stop)
 } catch {
-  $allVols = @(Get-WmiObject -Class Win32_Volume -ErrorAction SilentlyContinue)
+  try { $allVols = @(Get-WmiObject -Class Win32_Volume -ErrorAction Stop) } catch { $allVols = @() }
 }
-$normTarget = $targetVol.TrimEnd('\').ToUpper()
-foreach ($v in $allVols) {
-  $dl = ([string]$v.DriveLetter).TrimEnd('\').ToUpper()
-  $did = ([string]$v.DeviceID).TrimEnd('\').ToUpper()
-  $nm = ([string]$v.Name).TrimEnd('\').ToUpper()
-  if (($dl -and $dl -eq $normTarget) -or ($did -and $did -eq $normTarget) -or ($nm -and $nm -eq $normTarget)) {
-    $volObj = $v
-    break
+
+$selectedVol = $null
+$selectedVolObj = $null
+$skippedSysVol = $null
+
+foreach ($cand in $candidates) {
+  $normCand = $cand.TrimEnd('\').ToUpper()
+  $matched = $null
+  foreach ($v in $allVols) {
+    $dl = ([string]$v.DriveLetter).TrimEnd('\').ToUpper()
+    $did = ([string]$v.DeviceID).TrimEnd('\').ToUpper()
+    $nm = ([string]$v.Name).TrimEnd('\').ToUpper()
+    if (($dl -and $dl -eq $normCand) -or ($did -and $did -eq $normCand) -or ($nm -and $nm -eq $normCand)) {
+      $matched = $v
+      break
+    }
   }
+  if (-not $matched) {
+    # Skip stale/unmounted temporary drive letters (e.g. Z:\ from prior Disk2vhd mount) if another candidate exists
+    continue
+  }
+  $mFs = ([string]$matched.FileSystem).ToUpper()
+  $mSizeMb = if ($matched.Capacity) { [math]::Round([double]$matched.Capacity / 1MB, 2) } else { 0 }
+  $mIsSys = [bool]$matched.SystemVolume
+  $mIsBoot = [bool]$matched.BootVolume
+  $mDriveType = if ($null -ne $matched.DriveType) { [int]$matched.DriveType } else { 3 }
+  if ($mDriveType -ne 3) {
+    continue
+  }
+  if (($mIsSys -and -not $mIsBoot) -or ($mFs -and $mFs -ne 'NTFS') -or ($mSizeMb -gt 0 -and $mSizeMb -lt 100 -and -not $mIsBoot)) {
+    if (-not $skippedSysVol) { $skippedSysVol = @{ cand = $cand; obj = $matched } }
+    continue
+  }
+  $selectedVol = $cand
+  $selectedVolObj = $matched
+  break
 }
 
-$volGuid = if ($volObj -and $volObj.DeviceID) { [string]$volObj.DeviceID } else { $targetVol }
-$volLabel = if ($volObj -and $volObj.Label) { [string]$volObj.Label } else { '' }
-$volFs = if ($volObj -and $volObj.FileSystem) { [string]$volObj.FileSystem } else { '' }
-$volSizeMb = if ($volObj -and $volObj.Capacity) { [math]::Round([double]$volObj.Capacity / 1MB, 2) } else { 0 }
-$volFreeMb = if ($volObj -and $volObj.FreeSpace) { [math]::Round([double]$volObj.FreeSpace / 1MB, 2) } else { 0 }
-$isSysVol = [bool]($volObj -and $volObj.SystemVolume)
-$isBootVol = [bool]($volObj -and $volObj.BootVolume)
-
-# VSS-001 / VSS-002: Dedicated System Reserved partition (SystemVolume=True, BootVolume=False) or non-NTFS EFI/ESP
-# must NOT be passed to Win32_ShadowCopy.Create (avoids ReturnValue=6 on 47~500MB System Reserved volumes).
-# It remains included in P2V replication via SYSTEM_PARTITION_COPY (boot partition preservation).
-if ($volObj -and (($isSysVol -and -not $isBootVol) -or ($volFs -and $volFs.ToUpper() -ne 'NTFS') -or ($volSizeMb -gt 0 -and $volSizeMb -lt 100 -and -not $isBootVol))) {
+# If no candidate matched in Win32_Volume (e.g. stale Z:\ only) and a dedicated system partition was skipped, return SYSTEM_PARTITION_COPY
+if (-not $selectedVolObj -and $skippedSysVol) {
+  $v = $skippedSysVol.obj
   [PSCustomObject]@{
     strategy = 'SYSTEM_PARTITION_COPY'
     shadow_id = ''
     device_object = ''
-    volume_name = $targetVol
-    volume_guid = $volGuid
-    volume_label = $volLabel
-    filesystem = $volFs
-    size_mb = $volSizeMb
-    free_mb = $volFreeMb
-    system_volume = $isSysVol
-    boot_volume = $isBootVol
+    volume_name = [string]$skippedSysVol.cand
+    volume_guid = if ($v.DeviceID) { [string]$v.DeviceID } else { [string]$skippedSysVol.cand }
+    volume_label = if ($v.Label) { [string]$v.Label } else { '' }
+    filesystem = if ($v.FileSystem) { [string]$v.FileSystem } else { '' }
+    size_mb = if ($v.Capacity) { [math]::Round([double]$v.Capacity / 1MB, 2) } else { 0 }
+    free_mb = if ($v.FreeSpace) { [math]::Round([double]$v.FreeSpace / 1MB, 2) } else { 0 }
+    system_volume = [bool]$v.SystemVolume
+    boot_volume = [bool]$v.BootVolume
     return_value = 0
   } | ConvertTo-Json -Compress
   exit 0
 }
 
-$res = (Get-WmiObject -List Win32_ShadowCopy).Create($targetVol, 'ClientAccessible')
+# Fallback: if all candidates were stale/unmounted (e.g. Z:\ was unmounted after prior capture), pick first fixed NTFS OS/Data volume
+if (-not $selectedVolObj -and $allVols.Count -gt 0) {
+  $fallback = $allVols | Where-Object {
+    ([int]$_.DriveType -eq 3) -and ([string]$_.FileSystem -eq 'NTFS') -and $_.DriveLetter -and -not ($_.SystemVolume -and -not $_.BootVolume) -and ([double]$_.Capacity -ge 100MB)
+  } | Sort-Object { if ([string]$_.DriveLetter -eq 'C:') { 0 } else { 1 } }, DriveLetter | Select-Object -First 1
+  if ($fallback) {
+    $selectedVol = ([string]$fallback.DriveLetter).TrimEnd('\') + '\'
+    $selectedVolObj = $fallback
+  }
+}
+
+$targetVol = if ($selectedVol) { $selectedVol } else { $candidates[0] }
+$volGuid = if ($selectedVolObj -and $selectedVolObj.DeviceID) { [string]$selectedVolObj.DeviceID } else { $targetVol }
+$volLabel = if ($selectedVolObj -and $selectedVolObj.Label) { [string]$selectedVolObj.Label } else { '' }
+$volFs = if ($selectedVolObj -and $selectedVolObj.FileSystem) { [string]$selectedVolObj.FileSystem } else { '' }
+$volSizeMb = if ($selectedVolObj -and $selectedVolObj.Capacity) { [math]::Round([double]$selectedVolObj.Capacity / 1MB, 2) } else { 0 }
+$volFreeMb = if ($selectedVolObj -and $selectedVolObj.FreeSpace) { [math]::Round([double]$selectedVolObj.FreeSpace / 1MB, 2) } else { 0 }
+$isSysVol = [bool]($selectedVolObj -and $selectedVolObj.SystemVolume)
+$isBootVol = [bool]($selectedVolObj -and $selectedVolObj.BootVolume)
+
+try {
+  $res = Invoke-CimMethod -Namespace root/cimv2 -ClassName Win32_ShadowCopy -MethodName Create -Arguments @{ Volume = $targetVol; Context = 'ClientAccessible' } -ErrorAction Stop
+} catch {
+  $res = (Get-WmiObject -List Win32_ShadowCopy).Create($targetVol, 'ClientAccessible')
+}
 if ($res.ReturnValue -ne 0) {
   throw "Win32_ShadowCopy.Create failed with ReturnValue=$($res.ReturnValue) [Volume=$targetVol, VolumeGUID=$volGuid, Label=$volLabel, FS=$volFs, SizeMB=$volSizeMb, FreeMB=$volFreeMb, SystemVolume=$isSysVol, BootVolume=$isBootVol]"
 }
-$sc = Get-WmiObject Win32_ShadowCopy | Where-Object { $_.ID -eq $res.ShadowID }
+$sc = $null
+try { $sc = Get-CimInstance -ClassName Win32_ShadowCopy -ErrorAction Stop | Where-Object { $_.ID -eq $res.ShadowID } } catch { $sc = Get-WmiObject Win32_ShadowCopy | Where-Object { $_.ID -eq $res.ShadowID } }
 [PSCustomObject]@{
   strategy = 'VSS_SNAPSHOT'
   shadow_id = [string]$res.ShadowID
-  device_object = [string]$sc.DeviceObject
-  volume_name = [string]$sc.VolumeName
+  device_object = if ($sc) { [string]$sc.DeviceObject } else { [string]$res.ShadowID }
+  volume_name = if ($sc) { [string]$sc.VolumeName } else { $targetVol }
   volume_guid = $volGuid
   volume_label = $volLabel
   filesystem = $volFs
@@ -248,7 +303,7 @@ $sc = Get-WmiObject Win32_ShadowCopy | Where-Object { $_.ID -eq $res.ShadowID }
 """
         create_ps = render_script_template(
             get_active_script("windows_vss_create", default_create_ps),
-            {"volume": volume},
+            {"volume": volume, "volume_candidates": candidates_csv},
         )
         # VSS-008: Retry transient VSS ReturnValues (e.g. ReturnValue=7/9/10/12) up to 3 attempts
         rc_c, out_c, err_c = 1, "", ""

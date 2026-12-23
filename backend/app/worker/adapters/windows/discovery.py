@@ -228,8 +228,14 @@ def run_windows_winrm_discovery(connection_info: Dict[str, Any]) -> Dict[str, An
             drive_letters = [
                 p["mountpoint"].rstrip("\\")
                 for p in parts
-                if p.get("mountpoint") and ":" in p["mountpoint"]
+                if p.get("mountpoint")
+                and ":" in p["mountpoint"]
+                and not p.get("is_system_reserved")
+                and not p.get("is_efi")
+                and (int(p.get("size_bytes") or 0) == 0 or int(p.get("size_bytes") or 0) >= 100 * 1024 * 1024)
             ]
+            # Prioritize C: (OS boot volume) first if present so VSS never picks a temporary/auxiliary letter first
+            drive_letters.sort(key=lambda dl: (0 if dl.upper() == "C:" else 1, dl.upper()))
             part_table = str(d.get("partition_table") or ("GPT" if firmware == "UEFI" else "MBR"))
             has_ldm_part = any("ldm" in str(p.get("fs_type") or "").lower() for p in parts)
             storage_layout = d.get("storage_layout") or "Standard"
