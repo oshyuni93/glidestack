@@ -3,7 +3,7 @@
 | 항목 | 내용 |
 |---|---|
 | 제품 | Infinitystack Migration Platform (GlideStack) |
-| 버전 | **1.4** (2026-12-18, 2026-12-21 보강) |
+| 버전 | **1.4** (2026-12-18, 2026-12-23 최신화) |
 | 이전 버전 | Detailed Design v1.0 / v1.1 / v1.2 / v1.3 (보관됨) |
 | 상위 요구사항 | `P2V_Migration_Platform_PRD_v1.5.md` |
 | 대상 | Infinitystack / Custom SUSE Harvester v1.8.2 (다중 클러스터 지원) |
@@ -19,7 +19,7 @@
 | v1.1 | 2026-12-05 | Platform Team | Guest Adaptation Engine, 4 MiB Hash-Delta, `system_settings` 영속화, Non-LVM `FS_FREEZE`, 소유권 충돌 승인 API |
 | v1.2 | 2026-12-07 | Platform Team | Windows WinRM 병렬 GZip 전송(`os.pwrite`) & Disk2vhd 부트 파티션 캡처, 16단계 실시간 진척율 리포터, Harvester 동적 리소스 조회·2시간+ 직접 업로드·`UploadFailed` 자동 복구·`resources.limits`·Windows VirtIO 이미지 설정화, Direct 1-Pass / 2-Stage Cutover, Celery 24h visibility / PID Lease / 40s 하트비트 / `000001.manifest.json` 재개, Step 16 Staging 자동 정리 |
 | v1.3 | 2026-12-09 | Platform Team | 다중 Infinitystack 클러스터(`infinitystack_endpoints`), NIC 6종, Windows VSS Writer `is_vss_writer_healthy()`(`[5]/No error`), SMB 직접 스테이징, 스테이징 공간 최적화 3종, 비커스텀 내장 스크립트 자동 업그레이드 |
-| **v1.4** | **2026-12-18** *(2026-12-21 보강)* | **Platform Team** | **보호그룹(Protection Group / Wave) 오케스트레이터(`protection_group_runner.py`, `protection_groups.py`) & 매핑 프로파일 일괄 Plan(`mapping_profiles.py`, `MappingProfile`/`ProtectionGroup`/`ProtectionGroupMember`), 대용량 디스크(`>= 300 GiB`) 스테이징 오프라인 자동 볼륨 축소(`disk_shrink.py`, `qemu-nbd`/`ntfsresize`/`resize2fs`/`parted`/`sgdisk -e`, `사용량 + 30%`, `Dockerfile` 및 `docker-compose.yml` NBD 구성), 독립 이미지 마이그레이션(`image_migrations.py`, `worker/image_migration.py`, 8 MiB 청크 업로드 + Nginx 64m), Harvester URL Download 우선 등록(`harvester_image_import_mode`) & Longhorn `validator.longhorn.io` SHA-512 체크섬 호환, 백업 300 GiB / VM 볼륨 500 GiB 가드레일 & Retry 스테이징 자원 자동 회수(`reclaim_job_retry_staging_resources`), Windows 공통 PowerShell Executor(`WindowsPowerShellExecutor`, `strict`/이중 승인 `poc_bypass`/`SOURCE_POWERSHELL_POLICY_BLOCKED`) & Disk2vhd `-c` 폴백·순수 `.NET DriveInfo`·`PSModulePath` 복원·`mountvol.exe` 부트 파티션 마운트·UTF-8 진단·VHDX 경로 재개, UI(`ProtectionGroupsView.vue`, `ImageMigrationView.vue`, `SearchableSelect.vue`, `BrandLogo.vue` 종이비행기 CI, 다크모드 대비 개선); *(2026-12-21)* `PVC >= actual virtualSize` 불변식(`orchestrator.py`·`image_migration.py`), `p2v-worker` `kmod`/`kpartx`·`/lib/modules:ro`·`modprobe nbd max_part=16` 자동 로드·`kpartx` 파티션 폴백·VSS dirty NTFS(`ntfsfix -d` + `--force --force`) 및 안전 실행 순서 보강** |
+| **v1.4** | **2026-12-18** *(2026-12-23 최신화)* | **Platform Team** | **보호그룹(Protection Group / Wave) 오케스트레이터(`protection_group_runner.py`, `protection_groups.py`) & 매핑 프로파일 일괄 Plan(`mapping_profiles.py`, `MappingProfile`/`ProtectionGroup`/`ProtectionGroupMember`), 대용량 디스크(`>= 300 GiB`) 스테이징 오프라인 자동 볼륨 축소(`disk_shrink.py`, `qemu-nbd`/`ntfsresize`/`resize2fs`/`parted`/`sgdisk -e`, `사용량 + 30%`, `Dockerfile` 및 `docker-compose.yml` NBD 구성), 독립 이미지 마이그레이션(`image_migrations.py`, `worker/image_migration.py`, 8 MiB 청크 업로드 + Nginx 64m), Harvester URL Download 우선 등록(`harvester_image_import_mode`) & Longhorn `validator.longhorn.io` SHA-512 체크섬 호환, 백업 300 GiB / VM 볼륨 500 GiB 가드레일 & Retry 스테이징 자원 자동 회수(`reclaim_job_retry_staging_resources`), Windows 공통 PowerShell Executor(`WindowsPowerShellExecutor`, `strict`/이중 승인 `poc_bypass`/`SOURCE_POWERSHELL_POLICY_BLOCKED`) & Disk2vhd `-c` 폴백·순수 `.NET DriveInfo`·`PSModulePath` 복원·`mountvol.exe` 부트 파티션 마운트·UTF-8 진단·VHDX 경로 재개, UI(`ProtectionGroupsView.vue`, `ImageMigrationView.vue`, `SearchableSelect.vue`, `BrandLogo.vue` 종이비행기 CI, 다크모드 대비 개선); *(2026-12-21~23)* 2-Tier 오프라인 축소·재구성 엔진(`_preclean_ntfs_staging_partition`, `rebuild_qcow2_to_target_size` — `wimlib-imagex`/`rsync`로 Windows NTFS 및 Linux XFS 포함 목표 크기 보장), `DiskPolicySchema` `auto_shrink_*`·`shrink_failure_policy`(`fail_fast` 기본 / `fallback_original`) 정식 영속화, Precheck `shrink_runtime` 진단, `PVC >= actual virtualSize` 불변식, 내부 운영 상수·변수 24종 `runtime_settings.py`·`Settings` UI 전면 노출, `LoginView.vue` 소버린(Sovereign) HCI 개편 및 GlideStack 종이비행기 CI 합성** |
 
 ---
 
@@ -97,26 +97,26 @@ flowchart LR
   - 예: 물리 2 TB(1,823 GiB) / 사용 130 GiB → `ceil(130 × 1.30) = 169 GiB` (약 1,654 GiB 절감).
 - 수동 `target_volume_sizes_gib[disk_id]` 지정 시 해당 값 우선(500 GiB 상한). 절감 폭이 `5 GiB` 미만이면 축소 생략.
 
-### 5.2 안전한 오프라인 축소 파이프라인 (`shrink_qcow2_image_offline`)
-`convert_image_to_qcow2()` 내부에서 `qemu-img check + compare` 무손실 검증 직후 수행한다(원본 서버 및 불변 세대 파일 무영향):
-1. **런타임 검사 및 NBD 자동 로드 (`check_shrink_runtime_available`)**: `qemu-nbd`, `qemu-img`, `parted`, `blkid` 및 `/dev/nbd*` 존재 확인. `/dev/nbd*`가 없고 `modprobe`가 있으면 `modprobe nbd max_part=16`을 자동 시도하며, 미충족 시 `skipped=True`로 안전 폴백(작업 실패 없음).
-2. **NBD 연결 및 파티션 분석(`partx`/`kpartx` 폴백)**: `qemu-nbd --connect=/dev/nbdX --format=qcow2 <tmp.qcow2>` → `partprobe` + `partx -u` → `parted -s -m unit B print`. 호스트에 `nbd`가 `max_part=0`으로 로드되어 `/dev/nbdXpN`이 생성되지 않으면 `kpartx -av /dev/nbdX`(`/dev/mapper/nbdXpN`)로 자동 폴백한다. 최대 파티션 `blkid -o value -s TYPE` 확인 후 `ntfs`, `ext4`, `ext3`, `ext2` 외(`xfs`, `LVM2_member`, `BitLocker` 등)는 안전 폴백(`DISK_SHRINK_SKIPPED`).
-3. **최소 안전 크기 조회 (VSS dirty NTFS 대응)**:
-   - **NTFS**: `ntfsresize --info --force --no-action <part>` 파싱. VSS/Disk2vhd 캡처본의 dirty flag/check-scheduled 상태로 실패 시 스테이징 사본에 `ntfsfix -d <part>` 실행 후 `ntfsresize --info --force --force --no-action`으로 자동 재시도.
-   - **ext2/3/4**: `e2fsck -f -p` → `resize2fs -P` × `dumpe2fs -h` 블록 크기
-   - 최종 FS 크기 = `align_up(max(목표 크기, ceil(최소 크기 × 1.10) + 1 GiB), 4 MiB)`.
-4. **파일시스템 우선 축소 → 파티션 테이블 수정 → QCOW2 축소 (안전 순서)**:
-   - 파티션 테이블을 건드리기 전에 **파일시스템을 먼저 축소**(`ntfsresize --force [--force] --size ...` 또는 `resize2fs ...K`)하여 실패 시 파티션 테이블 손상을 방지.
-   - `kpartx` 사용 시 파티션 테이블 수정 전 `kpartx -d /dev/nbdX`로 device-mapper 점유 해제.
-   - GPT 디스크면 `sgdisk -e /dev/nbdX`로 백업 헤더 정합 후, `auto_shrink_drop_trailing_recovery=True`이고 뒤쪽 모든 파티션이 `<= 30 GiB` Recovery/OEM/Hidden/Diag 파티션인 경우에만 스테이징 사본에서 제거(`parted rm`; 일반 데이터 파티션이 뒤에 있으면 안전 폴백).
-   - 64 MiB 여유를 두고 `parted ---pretend-input-tty unit B resizepart` 실행.
-   - `finally`에서 `kpartx -d`(잔존 시) 및 `qemu-nbd --disconnect` 보장.
-   - `qemu-img resize --shrink -f qcow2 <tmp.qcow2> <new_disk_bytes>` (1 GiB 올림 정렬).
-   - GPT 디스크면 재연결 후 `sgdisk -e /dev/nbdX`로 백업 GPT 헤더를 새 디스크 끝으로 재작성 → 연결 해제.
-   - `qemu-img check --output=json` 재검증 후 요청 시 `-c` 압축 적용.
-5. **Harvester/Longhorn PVC 크기 불변식 (`PVC >= actual virtualSize`)**:
-   - `orchestrator.py`의 `_compute_target_vm_disk_size_gib(disk, disk_policy, actual_virtual_size_bytes)`는 실제 이미지 가상 크기(`actual_gib`)가 존재하면 항상 `max(target_gib, actual_gib)`를 반환한다(`image_migration.py` 역시 `vol_gib >= vsize_gib` 강제).
-   - 오프라인 축소에 성공하면 줄어든 가상 크기(예: `182 GiB`, `67 GiB`)로 PVC가 생성되고, 축소가 스킵/미지원되어 원본 가상 크기(예: `1.82 TiB`)가 유지된 경우에도 PVC를 임의로 작게 자르지 않고 실제 이미지 가상 크기로 폴백하여 Harvester/Longhorn의 `Unbound PVC / Unschedulable` 오류를 원천 차단한다.
+### 5.2 안전한 2-Tier 오프라인 축소·재구성 파이프라인 (`shrink_qcow2_image_offline`)
+`convert_image_to_qcow2()` 내부에서 `qemu-img check + compare` 무손실 검증 직후 **Tier 1(고속 In-place 축소) → Tier 2(신규 타겟 QCOW2 재구성)** 순으로 수행한다(원본 서버 및 불변 세대 파일 무영향):
+1. **런타임 검사 및 Precheck 진단 (`check_shrink_runtime_available`, `get_shrink_runtime_diagnostics`)**: `qemu-nbd`, `qemu-img`, `parted`, `blkid` 및 `/dev/nbd*` 존재 확인. `/dev/nbd*`가 없고 `modprobe`가 있으면 `modprobe nbd max_part=16`을 자동 시도한다. `migration_plans.py` Precheck 응답에 `shrink_runtime` 진단 결과를 포함한다.
+2. **Tier 1 — 고속 In-place 축소 (`_shrink_qcow2_tier1_inplace`)**:
+   - `qemu-nbd --connect=/dev/nbdX` → `partprobe` + `partx -u` (`max_part=0` 호스트는 `kpartx -av` `/dev/mapper/nbdXpN` 자동 폴백).
+   - **NTFS**: `ntfsresize --info --force --no-action` 실패 시 스테이징 사본에 `ntfsfix -d` 실행 후 `--force --force` 재시도. 최소 크기가 목표 크기를 초과하면 `_preclean_ntfs_staging_partition()`으로 `pagefile.sys`/`hiberfil.sys`/`swapfile.sys`를 스테이징 사본에서 사전 삭제 후 재산정.
+   - **ext2/3/4**: `e2fsck -f -p` → `resize2fs -P` × `dumpe2fs -h` 블록 크기.
+   - **안전 순서**: 파일시스템 우선 축소 → `kpartx -d` 점유 해제 → `sgdisk -e` GPT 정합 → 후행 Recovery/OEM 정리(`parted rm`) → `parted resizepart` → `qemu-nbd --disconnect` → `qemu-img resize --shrink` → GPT 백업 헤더 `sgdisk -e`.
+3. **Tier 2 — 신규 타겟 QCOW2 재구성 (`rebuild_qcow2_to_target_size`, 자동 전환)**:
+   - Tier 1이 **NTFS 비이동 메타데이터 끝단 고정**, **Linux XFS**, **비-복구 후행 파티션**, **`ntfsresize` 실패** 등으로 목표 크기를 달성하지 못하면 자동 실행된다.
+   - 처음부터 목표 크기(`target_gib`)의 신규 QCOW2(`qemu-img create -f qcow2 <rebuild.qcow2> <target_bytes>`)를 생성하고 원본(`--read-only`)과 타겟을 2개의 NBD 디바이스에 동시 연결한다.
+   - GPT Disk GUID(`sgdisk -U`) 및 파티션 Type/Unique GUID(`sgdisk -t/-u`)를 보존하며 EFI/MSR/System Reserved 등 선행 부트 파티션을 섹터 1:1 복제(`dd`)한다.
+   - 메인 OS/데이터 파티션 이식:
+     - **Windows NTFS**: `mkntfs -f -Q` 포맷 후 `wimlib-imagex capture` → `apply`로 Windows NTFS ACL·재분석 지점·하드링크·ADS 100% 보존 이식(미설치 시 `ntfs-3g` + `rsync` 폴백).
+     - **Linux ext2/3/4 & XFS**: 원본 UUID/Label 보존 포맷(`mkfs.ext4 -U` / `mkfs.xfs -m uuid=`) 후 `rsync -aHAX --numeric-ids` 이식.
+   - `qemu-img check --output=json` 검증 후 원본 스테이징 QCOW2를 원자적으로 교체(`os.replace`).
+4. **검증 게이트 & 실패 정책 (`shrink_failure_policy`) 및 PVC 불변식**:
+   - `DiskPolicySchema`에 `auto_shrink_*` 및 `shrink_failure_policy`(`fail_fast` 기본 / `fallback_original`)를 정식 선언해 Plan 저장 시 유실되지 않도록 보장한다.
+   - **`fail_fast` (권장 기본값)**: Tier 1·Tier 2 모두 실패해 목표 크기 QCOW2를 생성하지 못하면 2 TB 이미지를 Harvester에 등록하지 않고 `DISK_SHRINK_FAILED_STRICT` 오류와 원인을 즉시 반환한다.
+   - **`fallback_original`**: 명시적 허용 시 원본 가상 크기 그대로 등록하며, `orchestrator.py`의 `_compute_target_vm_disk_size_gib()`(`max(target_gib, actual_gib)`) 및 `image_migration.py`(`vol_gib >= vsize_gib`)가 `PVC >= actual virtualSize` 불변식을 유지해 `Unbound PVC / Unschedulable` 오류를 원천 차단한다.
 
 ## 6. Windows 공통 PowerShell Executor & Disk2vhd 안정화 (`worker/adapters/windows/`)
 
@@ -158,9 +158,12 @@ flowchart LR
 | `DISK_AUTO_SHRINK_THRESHOLD_GIB` | `300` | 자동 축소 적용 물리 디스크 크기 기준 (GiB) |
 | `DISK_AUTO_SHRINK_HEADROOM_PCT` | `30` | 실제 사용량 대비 여유율 (`%`, 10~100) |
 | `DISK_AUTO_SHRINK_DROP_TRAILING_RECOVERY` | `true` | 축소를 가로막는 뒤쪽 Windows Recovery/OEM 파티션 스테이징 복사본 정리 허용 |
+| `DISK_AUTO_SHRINK_FAILURE_POLICY` | `fail_fast` | 축소 실패 시 기본 정책 (`fail_fast`: 2 TB 등록 차단 중단 / `fallback_original`: 원본 크기 폴백) |
+
+> **전 설정 항목 UI 노출 (`runtime_settings.py`, `dashboard.py`, `App.vue`)**: 위 변수를 포함해 `config.py`의 모든 운영 상수·변수(총 24종 추가: 자동 축소 기본 5종, QCOW2/Staging TTL/LVM COW/Chunk/Hash-Delta 5종, Windows Disk2vhd/VirtIO/PowerShell 7종, Harvester Poll/CA/Worker Lease/Agent 포트·하트비트/Cutover TTL/JWT TTL/Backoff 7종)가 PostgreSQL `system_settings`에 영속 저장되며 `Settings` 화면에서 직접 조회·수정할 수 있다.
 
 ### 8.2 호스트 NBD 준비 및 Docker 재빌드 절차
-`backend/Dockerfile`에 `ntfs-3g`, `e2fsprogs`, `parted`, `gdisk`, `util-linux`, `kmod`, `kpartx`가 포함되며 `p2v-worker`는 `/dev:/dev`, `/lib/modules:/lib/modules:ro` 및 `privileged: true`로 실행된다(컨테이너 내부에서 `/dev/nbd*` 미존재 시 `modprobe nbd max_part=16` 자동 시도).
+`backend/Dockerfile`에 `ntfs-3g`, `e2fsprogs`, `parted`, `gdisk`, `util-linux`, `kmod`, `kpartx`, `wimtools`, `xfsprogs`, `xfsdump`, `dosfstools`, `rsync`가 포함되며 `p2v-worker`는 `/dev:/dev`, `/lib/modules:/lib/modules:ro` 및 `privileged: true`로 실행된다(컨테이너 내부에서 `/dev/nbd*` 미존재 시 `modprobe nbd max_part=16` 자동 시도).
 
 ```bash
 # 1) 호스트 커널 NBD 모듈 로드 (최초 1회)
@@ -181,7 +184,7 @@ docker exec p2v-worker which ntfsresize resize2fs parted sgdisk
 ## 9. 검증 및 품질 게이트
 
 - **Backend 단위/통합 테스트 (`backend/tests/`)**:
-  - `test_disk_shrink.py` (11건): 300 GiB 임계치, 2 TB(130 GiB 사용) → 169 GiB 산정, 수동 오버라이드/500 GiB 상한, `parted`/`ntfsresize`/`resize2fs` 파서, XFS 안전 폴백, NTFS + Recovery 정리 모의 축소, Orchestrator PVC 크기 일치 및 축소 스킵 시 실제 가상 크기 폴백(방안 A), `modprobe nbd max_part=16` 자동 로드, dirty NTFS(`ntfsfix -d` + `--force --force`) 및 `kpartx` 파티션 매핑 폴백.
+  - `test_disk_shrink.py` (14건): 300 GiB 임계치, 2 TB(130 GiB 사용) → 169 GiB 산정, 수동 오버라이드/500 GiB 상한, `parted`/`ntfsresize`/`resize2fs` 파서, XFS 안전 폴백, NTFS + Recovery 정리 모의 축소, Orchestrator PVC 크기 일치 및 축소 스킵 시 실제 가상 크기 폴백(방안 A), `modprobe nbd max_part=16` 자동 로드, dirty NTFS(`ntfsfix -d` + `--force --force`) 및 `kpartx` 파티션 매핑 폴백, **Tier 2 Windows NTFS 2 TB → 169 GiB `wimlib-imagex` 재구성**, **Tier 2 Linux XFS 2 TB → 169 GiB `mkfs.xfs + rsync` 재구성**, `get_shrink_runtime_diagnostics()` 런타임 진단.
   - `test_protection_groups_and_bulk_plans.py`: `MappingProfile` CIDR 서브넷 자동 매핑, 일괄 Plan 생성, `ProtectionGroup` Tier 순차/동시성 2 제한/`PAUSE_ON_FAILURE`/`CONTINUE_OTHERS`, 모의 VM 정리(운영 VM 보호).
   - `test_windows_powershell_executor.py`: `strict`/이중 승인 `poc_bypass`, `SOURCE_POWERSHELL_POLICY_BLOCKED`, 임시 파일 `finally` 삭제, 한글 CP949/UTF-8 BOM, VSS 회귀.
   - `test_windows_async_capture.py`: Disk2vhd `-c`/`mountvol.exe`/`.NET DriveInfo`, URL Download 우선, Longhorn SHA-512 체크섬, 500 GiB 상한.

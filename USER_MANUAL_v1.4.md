@@ -2,14 +2,14 @@
 
 | 항목 | 내용 |
 |---|---|
-| 문서 버전 | **v1.4** (2026-12-18, 2026-12-21 보강) |
+| 문서 버전 | **v1.4** (2026-12-18, 2026-12-23 최신화) |
 | 이전 버전 | `USER_MANUAL_v1.2.md`, `USER_MANUAL_v1.3.md` (보관됨) |
 | 기준 설계 문서 | `P2V_Migration_Platform_PRD_v1.5.md` / `P2V_Detailed_Design_v1.4.md` |
 | 대상 플랫폼 | **Infinitystack v1.8.2 (Custom SUSE Harvester · 다중 클러스터 지원)** |
 | 포털 내 접근 경로 | **우측 상단 헤더 → `[사용자 매뉴얼]` 버튼 (사용자 계정 메뉴 옆)** |
 
 ### 개정이력 (Revision History)
-- **v1.4 (2026-12-18, 2026-12-21 보강)**: 다중 Infinitystack 클러스터 관리(`Settings`), **보호그룹(Protection Groups / Wave) 및 매핑 프로파일 기반 최대 250대 일괄 Plan 생성·모의(Test) VM 원클릭 일괄 정리**, **300 GiB 이상 대용량 디스크 스테이징 오프라인 자동 볼륨 축소(사용량 + 30%)**, **독립 이미지 마이그레이션(`VHDX`/`VMDK`/`OVA` → QCOW2 → VM)**, URL Download 우선 등록(3× 가속), 백업 300 GiB / VM 볼륨 500 GiB 가드레일 및 디스크 개별 선택, Retry 시 스테이징 자원 자동 회수, 대규모 서버 검색형 콤보박스(`SearchableSelect`), Windows PowerShell 실행 정책(`SOURCE_POWERSHELL_POLICY_BLOCKED`) 및 Longhorn/UEFI 트러블슈팅 추가. *(2026-12-21)* 축소 스킵 시 `PVC 크기 >= 이미지 가상 크기` 자동 폴백(Unbound PVC 방지) 및 워커 `modprobe nbd`/`kpartx`/`ntfsfix -d` 자동 대응 반영.
+- **v1.4 (2026-12-18, 2026-12-23 최신화)**: 다중 Infinitystack 클러스터 관리(`Settings`), **보호그룹(Protection Groups / Wave) 및 매핑 프로파일 기반 최대 250대 일괄 Plan 생성·모의(Test) VM 원클릭 일괄 정리**, **300 GiB 이상 대용량 디스크 2-Tier 스테이징 오프라인 자동 볼륨 축소·재구성(사용량 + 30%, Windows NTFS `wimlib-imagex` 및 Linux ext4/XFS 지원)**, **독립 이미지 마이그레이션(`VHDX`/`VMDK`/`OVA` → QCOW2 → VM)**, URL Download 우선 등록(3× 가속), 백업 300 GiB / VM 볼륨 500 GiB 가드레일 및 디스크 개별 선택, Retry 시 스테이징 자원 자동 회수, 대규모 서버 검색형 콤보박스(`SearchableSelect`), Windows PowerShell 실행 정책(`SOURCE_POWERSHELL_POLICY_BLOCKED`) 및 Longhorn/UEFI 트러블슈팅 추가. *(2026-12-21~23)* `fail_fast` 축소 검증 게이트(`DISK_SHRINK_FAILED_STRICT`) 및 `PVC 크기 >= 이미지 가상 크기` 불변식, 워커 `modprobe nbd`/`kpartx`/`ntfsfix -d`/`pagefile.sys` 사전 정리 + Tier 2 신규 타겟 QCOW2 재구성, **내부 운영 상수·변수 24종 전체 `Settings` 화면 노출**, **로그인 화면 소버린(Sovereign) HCI 개편 및 GlideStack 종이비행기 CI 합성** 반영.
 - **v1.3 (2026-12-07)**: 원본 서버 수정, Infinitystack 동적 리소스 선택, Windows VirtIO 이미지 설정, Direct 1-Pass / 2-Stage Cutover, 16단계 실시간 진척율 게이지, WinRM 병렬 고속 전송 및 부트 파티션 캡처, Step 16 Staging 자동 정리.
 - **v1.2 (2026-12-05)**: `system_settings` 영속화, `.pem` 파일 업로드/패스워드 전환, Non-LVM `FS_FREEZE` 폴백, Plan 수정·삭제 및 RFC 1123 검증, Job 삭제 및 `RESOURCE_OWNERSHIP_CONFLICT` 원클릭 조치.
 
@@ -18,13 +18,15 @@
 ## 1. 빠른 시작: 9단계 전체 P2V 마이그레이션 따라하기
 
 ### STEP 1. 로그인 및 다중 클러스터·환경 점검 (`Settings`)
-1. 브라우저에서 GlideStack 포털(`http://<portal-ip>:5173` 또는 `http://<portal-ip>:8000`)에 접속해 관리자 계정(`admin`)으로 로그인합니다. (브라우저 탭에 `GlideStack —` 접두사와 종이비행기 파비콘이 표시됩니다.)
+1. 브라우저에서 GlideStack 포털(`http://<portal-ip>:5173` 또는 `http://<portal-ip>:8000`)에 접속해 관리자 계정(`admin`)으로 로그인합니다. (소버린 HCI 로그인 화면에 GlideStack 종이비행기 CI와 `SOVEREIGN HCI CLOUD` 히어로 그래픽이 표시되며, 브라우저 탭에 `GlideStack —` 접두사와 종이비행기 파비콘이 표시됩니다.)
 2. 우측 상단에서 테마(블루/오렌지/다크)를 선택하고, 좌측 메뉴의 **`Settings`**로 이동합니다.
 3. **다중 Infinitystack 클러스터 등록**: **`Infinitystack API 관리`** 섹션에서 1개 이상의 Harvester 클러스터를 등록·수정하고 기본 클러스터를 지정한 뒤 **`Preflight 검증`**으로 API 통신 정상 여부를 확인합니다.
-4. **전송·용량 최적화 설정 확인**:
+4. **전송·용량 최적화 및 전체 운영 상수 설정 확인 (`환경 설정 수정`)**:
    - **이미지 등록 방식 (`harvester_image_import_mode`)**: `auto`(권장 — 클러스터에서 Staging URL에 도달 가능하면 URL Download로 3배 이상 빠르게 등록, 불가 시 직접 업로드 자동 폴백).
    - **QCOW2 압축 (`qcow2_compression_enabled`)** 및 **중간 스테이징 자동 정리 (`staging_auto_cleanup_intermediates`)**: 기본 활성화 권장.
    - **용량 가드레일**: 백업 이미지 상한 `300 GiB`, VM 볼륨 상한 `500 GiB`.
+   - **대용량 디스크 2-Tier 자동 축소 기본 정책**: 활성화 여부, 기준 크기(`300 GiB`), 여유율(`30%`), 후행 Recovery 정리, 실패 시 정책(`fail_fast` / `fallback_original`).
+   - **성능·타임아웃·Windows·운영 TTL 전체 상수**: QCOW2 변환 타임아웃(`3600s`), Staging URL TTL(`14400s`), Linux LVM COW(`16 GiB`), Chunk/Hash-Delta 블록 크기(`4 MiB`), Disk2vhd 경로·캐시·URL·자동 설치·임시 VHDX 정리, Windows 임시 디렉터리(`C:\P2VTemp`), 기본 VirtIO 이미지, PowerShell 실행 정책(`strict` / 이중 승인 `poc_bypass`), Harvester 폴링 타임아웃(`7200s`)·CA 경로, Worker Lease TTL(`120s`), Agent gRPC 포트(`50052`)·하트비트(`90s`), Cutover 승인 TTL(`240m`), JWT 만료(`480m`), 재시도 백오프(`5, 15, 45, 120`초)를 모두 UI에서 직접 변경할 수 있습니다.
    - **Windows SMB 공유 (선택)**: Windows 서버와 Worker 간 445/TCP가 허용되면 UNC SMB 공유를 설정해 WinRM 대신 LAN 속도로 VHDX를 직접 캡처할 수 있습니다.
    - 저장된 설정과 암호화된 토큰/비밀번호는 PostgreSQL에 영속 저장되어 재시작 후에도 유지됩니다.
 
@@ -58,7 +60,7 @@
 3. **대상 Infinitystack 클러스터 및 동적 리소스 선택**: 클러스터(`cluster_id`)를 선택하면 해당 클러스터의 Namespace, StorageClass, Network, SSH KeyPair가 자동 조회됩니다. NIC 모델 6종(`virtio`/`e1000`/`e1000e`/`ne2k_pci`/`pcnet`/`rtl8139`)과 Windows VirtIO 이미지(`registry.suse.com/suse/vmdp/vmdp:2.5.5` 기본, 공란 시 미장착)를 지정합니다.
 4. **대상 디스크 선택 및 대용량 디스크 자동 볼륨 축소**:
    - 체크박스로 마이그레이션할 디스크를 개별 선택하고, **`저용량 Staging 모드`**(디스크별 개별 백업·등록 및 즉시 정리)를 활성화할 수 있습니다.
-   - **`대용량 디스크 자동 볼륨 축소`**(기본 활성화): 물리 크기가 기준(`300 GiB`) 이상인 디스크를 원본 서버에 전혀 영향을 주지 않고 스테이징 단계에서 **`실제 사용량 + 여유율(기본 30%)`** 크기로 오프라인 축소(NTFS/ext4)합니다. 기준(GiB)과 여유율(%)을 변경하면 디스크별 예상 목표 볼륨(`자동 축소 → 169GiB`)이 즉시 재계산됩니다.
+   - **`대용량 디스크 자동 볼륨 축소`**(기본 활성화): 물리 크기가 기준(`300 GiB`) 이상인 디스크를 원본 서버에 전혀 영향을 주지 않고 스테이징 단계에서 **`실제 사용량 + 여유율(기본 30%)`** 크기로 **2-Tier 오프라인 축소(Tier 1 In-place → Tier 2 신규 타겟 QCOW2 재구성, Windows NTFS `wimlib-imagex` 및 Linux ext4/XFS 지원)**합니다. 기준(GiB)·여유율(%)·**실패 시 정책(`즉시 중단 fail_fast` 권장 / `원본 크기 폴백`)**을 Plan별로 지정할 수 있습니다.
 5. **전환 방식 (`Cutover Mode`)**: **`Direct 1-Pass (권장 · 기본)`** 또는 **`2-Stage`** 선택 후 저장·실행(`▶`)합니다.
 
 ### STEP 7. 16단계 실시간 진척율 추적, Retry 자원 회수 및 충돌 해소 (`Migration Jobs`)
@@ -123,7 +125,8 @@
 | 오류 코드 / 증상 | 자동 재시도 | 원인 및 조치 방법 |
 |---|---|---|
 | `SOURCE_POWERSHELL_POLICY_BLOCKED` | **불가** | 원본 Windows의 PowerShell ExecutionPolicy(`Restricted`/`AllSigned`/GPO/AppLocker/WDAC)에 의해 차단됨. 운영 환경은 서명된 스크립트를 적용하고, 승인된 PoC 환경에 한해 `docker-compose.yml`/`.env`에 `WINDOWS_POWERSHELL_POLICY_MODE=poc_bypass` 및 `WINDOWS_POWERSHELL_POC_BYPASS_APPROVED=true`를 설정 후 재기동하세요. |
-| `DISK_SHRINK_SKIPPED` (경고 로그) | 자동 폴백 | 스테이징 오프라인 축소가 건너뛰어지고 원본 가상 크기 그대로 등록됨(이때 VM PVC도 이미지 가상 크기 이상으로 자동 폴백되어 `Unbound PVC`를 방지함). `Migration Jobs` 로그의 `disk-shrink` 메시지를 확인하고, XFS·LVM·뒤쪽 일반 데이터 파티션이 아닌 NTFS/ext4인데도 스킵되었다면 `docker compose up -d --build p2v-worker` 재빌드 및 호스트 `sudo modprobe nbd max_part=16` 로드 상태를 점검하세요. *(2026-12-21 보강으로 워커가 `modprobe nbd`, `kpartx`, `ntfsfix -d`를 자동 시도합니다.)* |
+| `DISK_SHRINK_FAILED_STRICT` | 불가 | Plan의 축소 실패 정책이 `fail_fast`(기본)일 때 Tier 1(In-place)과 Tier 2(신규 타겟 QCOW2 재구성) 모두 목표 크기를 달성하지 못해 2 TB 이미지 등록을 안전 차단한 상태입니다. 오류 메시지의 사유(예: 호스트 `modprobe nbd max_part=16` 미로드, 워커 미재빌드)를 조치한 뒤 재실행하거나, 원본 크기 그대로 등록하려면 Plan의 실패 시 정책을 `원본 크기 폴백(fallback_original)`으로 변경하세요. |
+| `DISK_SHRINK_SKIPPED` (경고 로그) | 자동 폴백 | 축소 실패 정책이 `fallback_original`일 때 오프라인 축소가 건너뛰어지고 원본 가상 크기 그대로 등록됨(이때 VM PVC도 이미지 가상 크기 이상으로 자동 폴백되어 `Unbound PVC`를 방지함). `Migration Jobs` 로그의 `disk-shrink` 메시지를 확인하고 `docker compose up -d --build p2v-worker` 재빌드 및 호스트 `sudo modprobe nbd max_part=16` 로드 상태를 점검하세요. |
 | VM `Unschedulable` (`pod has unbound immediate PersistentVolumeClaims`) | 최신 버전 자동 방지 | 이미지의 **가상 크기(`virtualSize`, 예: 1.82 Ti)**보다 작은 PVC(예: 182 Gi)가 요청된 경우 Harvester/Longhorn이 볼륨 바인딩을 거부합니다. *(참고: Infinitystack 이미지 목록의 `크기`는 압축된 QCOW2 실제 파일 크기이고 `가상 크기`가 논리 디스크 크기입니다.)* 최신 코드 반영(`docker compose up -d --build p2v-worker p2v-api`) 후 재실행하면 축소 성공 시 이미지 가상 크기와 PVC가 함께 축소되고, 축소 불가 시에도 PVC가 실제 이미지 가상 크기 이상으로 생성되어 바인딩 오류를 방지합니다. |
 | `VSS_WRITER_ERROR` | 불가 | Windows VSS Writer 실제 오류 상태. 원본 Windows에서 `vssadmin list writers` 확인 후 `VSS`/`CryptSvc`/`Winmgmt`/`WSearch` 서비스 재시작, 또는 Plan의 `Crash-consistent` 폴백 허용. (`[5] Waiting for completion / No error`는 정상 자동 허용) |
 | `IMAGE_IMPORT_FAILED` (`invalid checksum` / `validator.longhorn.io`) | 자동 해결 | Longhorn 웹훅은 `spec.checksum`에 128자리 SHA-512만 허용함. v1.4에서 SHA-256은 어노테이션(`p2v.migration/sha256`)으로 자동 분리 저장되도록 수정되었습니다. |
