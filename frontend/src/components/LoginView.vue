@@ -162,13 +162,13 @@
       </div>
 
       <div class="gs-hero-copy">
-        <p class="gs-hero-eyebrow">SOVEREIGN HCI · AGENTLESS P2V MIGRATION</p>
+        <p class="gs-hero-eyebrow">INFINITYSTACK (SOVEREIGN HCI) · AGENTLESS P2V MIGRATION</p>
         <h1 class="gs-hero-title">
-          소버린 HCI로<br />
+          Infinitystack(소버린 HCI)로<br />
           모든 서버를 안전하게 전환하세요.
         </h1>
         <p class="gs-hero-desc">
-          데이터 주권과 폐쇄망 보안을 지키는 Sovereign HCI(Infinitystack) 환경으로 물리·가상 서버의 검색, 복제, QCOW2 최적화와 Cutover까지 통합 관리합니다.
+          데이터 주권과 폐쇄망 보안을 지키는 Infinitystack(소버린 HCI) 환경으로 물리·가상 서버의 검색, 복제, QCOW2 최적화와 Cutover까지 통합 관리합니다.
         </p>
       </div>
     </aside>
