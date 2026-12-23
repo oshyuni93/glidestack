@@ -58,6 +58,15 @@ class Settings(BaseModel):
         os.getenv("WINDOWS_CLEANUP_REMOTE_TEMP_VHDX", "true").lower() == "true"
     )
     windows_temp_capture_dir: str = os.getenv("WINDOWS_TEMP_CAPTURE_DIR", r"C:\P2VTemp")
+    # REP-003 / REP-006: Configurable Disk2vhd Multi-Metric Stall Detection & Partial VHDX lifecycle
+    disk2vhd_poll_interval_seconds: int = int(os.getenv("DISK2VHD_POLL_INTERVAL_SECONDS", "15"))
+    disk2vhd_startup_grace_seconds: int = int(os.getenv("DISK2VHD_STARTUP_GRACE_SECONDS", "300"))
+    disk2vhd_stall_warning_seconds: int = int(os.getenv("DISK2VHD_STALL_WARNING_SECONDS", "900"))
+    disk2vhd_stall_timeout_seconds: int = int(os.getenv("DISK2VHD_STALL_TIMEOUT_SECONDS", "3600"))
+    disk2vhd_final_recheck_seconds: int = int(os.getenv("DISK2VHD_FINAL_RECHECK_SECONDS", "120"))
+    disk2vhd_preserve_partial_on_failure: bool = (
+        os.getenv("DISK2VHD_PRESERVE_PARTIAL_ON_FAILURE", "false").lower() == "true"
+    )
     windows_staging_smb_share: str = os.getenv("WINDOWS_STAGING_SMB_SHARE", "")
     windows_staging_smb_local_path: str = os.getenv("WINDOWS_STAGING_SMB_LOCAL_PATH", "")
     windows_staging_smb_username: str = os.getenv("WINDOWS_STAGING_SMB_USERNAME", "")

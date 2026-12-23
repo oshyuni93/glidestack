@@ -52,6 +52,12 @@ PERSISTED_SETTING_KEYS = {
     "windows_disk2vhd_auto_install",
     "windows_cleanup_remote_temp_vhdx",
     "windows_temp_capture_dir",
+    "disk2vhd_poll_interval_seconds",
+    "disk2vhd_startup_grace_seconds",
+    "disk2vhd_stall_warning_seconds",
+    "disk2vhd_stall_timeout_seconds",
+    "disk2vhd_final_recheck_seconds",
+    "disk2vhd_preserve_partial_on_failure",
     "windows_virtio_container_disk_image",
     "windows_staging_smb_share",
     "windows_staging_smb_local_path",
@@ -333,6 +339,11 @@ def _apply_setting_value(key: str, value: Any) -> None:
         "harvester_image_poll_timeout_seconds",
         "cutover_approval_ttl_minutes",
         "access_token_expire_minutes",
+        "disk2vhd_poll_interval_seconds",
+        "disk2vhd_startup_grace_seconds",
+        "disk2vhd_stall_warning_seconds",
+        "disk2vhd_stall_timeout_seconds",
+        "disk2vhd_final_recheck_seconds",
     ):
         bounds = {
             "agent_heartbeat_timeout_seconds": (15, 3600),
@@ -351,6 +362,11 @@ def _apply_setting_value(key: str, value: Any) -> None:
             "harvester_image_poll_timeout_seconds": (300, 86400),
             "cutover_approval_ttl_minutes": (10, 10080),
             "access_token_expire_minutes": (15, 10080),
+            "disk2vhd_poll_interval_seconds": (5, 120),
+            "disk2vhd_startup_grace_seconds": (30, 1800),
+            "disk2vhd_stall_warning_seconds": (60, 7200),
+            "disk2vhd_stall_timeout_seconds": (300, 28800),
+            "disk2vhd_final_recheck_seconds": (15, 600),
         }
         lo, hi = bounds[key]
         setattr(settings, key, max(lo, min(hi, int(value))))
@@ -367,6 +383,7 @@ def _apply_setting_value(key: str, value: Any) -> None:
         "windows_disk2vhd_auto_install",
         "windows_cleanup_remote_temp_vhdx",
         "windows_powershell_poc_bypass_approved",
+        "disk2vhd_preserve_partial_on_failure",
     ):
         if isinstance(value, str):
             setattr(settings, key, value.strip().lower() in ("true", "1", "yes", "on"))

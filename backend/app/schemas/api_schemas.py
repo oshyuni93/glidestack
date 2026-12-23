@@ -291,6 +291,12 @@ class RuntimeSettingsUpdateRequest(BaseModel):
     windows_disk2vhd_auto_install: Optional[bool] = None
     windows_cleanup_remote_temp_vhdx: Optional[bool] = None
     windows_temp_capture_dir: Optional[str] = None
+    disk2vhd_poll_interval_seconds: Optional[int] = None
+    disk2vhd_startup_grace_seconds: Optional[int] = None
+    disk2vhd_stall_warning_seconds: Optional[int] = None
+    disk2vhd_stall_timeout_seconds: Optional[int] = None
+    disk2vhd_final_recheck_seconds: Optional[int] = None
+    disk2vhd_preserve_partial_on_failure: Optional[bool] = None
     windows_virtio_container_disk_image: Optional[str] = None
     windows_staging_smb_share: Optional[str] = None
     windows_staging_smb_local_path: Optional[str] = None

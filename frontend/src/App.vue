@@ -3041,6 +3041,30 @@
           </div>
         </div>
         <div class="ui-form-row">
+          <label for="set-d2v-poll" class="ui-form-label">Disk2vhd 폴링 / 기동 유예 (초)</label>
+          <div class="ui-form-control" style="display: flex; gap: 0.5rem;">
+            <input id="set-d2v-poll" v-model.number="settingsForm.disk2vhd_poll_interval_seconds" aria-label="Disk2vhd 폴링 간격 (초)" type="number" min="5" max="120" style="width: 110px;" />
+            <input id="set-d2v-grace" v-model.number="settingsForm.disk2vhd_startup_grace_seconds" aria-label="Disk2vhd 기동 유예 (초)" type="number" min="30" max="1800" style="width: 110px;" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-d2v-warn" class="ui-form-label">Disk2vhd Stall 경고 / 타임아웃 / 재확인 (초)</label>
+          <div class="ui-form-control" style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+            <input id="set-d2v-warn" v-model.number="settingsForm.disk2vhd_stall_warning_seconds" aria-label="Disk2vhd Stall 경고 (초)" type="number" min="60" max="7200" style="width: 100px;" />
+            <input id="set-d2v-timeout" v-model.number="settingsForm.disk2vhd_stall_timeout_seconds" aria-label="Disk2vhd Stall 타임아웃 (초)" type="number" min="300" max="28800" style="width: 100px;" />
+            <input id="set-d2v-recheck" v-model.number="settingsForm.disk2vhd_final_recheck_seconds" aria-label="Disk2vhd 최종 재확인 (초)" type="number" min="15" max="600" style="width: 100px;" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-d2v-preserve" class="ui-form-label">실패 시 Partial VHDX 보존 (진단용)</label>
+          <div class="ui-form-control">
+            <label for="set-d2v-preserve" class="ui-form-check-inline" style="justify-content: flex-start;">
+              <input id="set-d2v-preserve" v-model="settingsForm.disk2vhd_preserve_partial_on_failure" type="checkbox" />
+              <span>실패 시 미검증 partial VHDX 삭제하지 않고 관리자 진단용 보존</span>
+            </label>
+          </div>
+        </div>
+        <div class="ui-form-row">
           <label for="set-win-virtio-img" class="ui-form-label">기본 Windows VirtIO 이미지</label>
           <div class="ui-form-control">
             <input id="set-win-virtio-img" v-model="settingsForm.windows_virtio_container_disk_image" placeholder="registry.suse.com/suse/vmdp/vmdp:2.5.5" />
@@ -4828,6 +4852,12 @@ function openSettingsModal() {
     disk_auto_shrink_failure_policy: settingsData.value.disk_auto_shrink_failure_policy || 'fail_fast',
     windows_disk2vhd_auto_install: settingsData.value.windows_disk2vhd_auto_install !== false,
     windows_cleanup_remote_temp_vhdx: settingsData.value.windows_cleanup_remote_temp_vhdx !== false,
+    disk2vhd_poll_interval_seconds: Number(settingsData.value.disk2vhd_poll_interval_seconds || 15),
+    disk2vhd_startup_grace_seconds: Number(settingsData.value.disk2vhd_startup_grace_seconds || 300),
+    disk2vhd_stall_warning_seconds: Number(settingsData.value.disk2vhd_stall_warning_seconds || 900),
+    disk2vhd_stall_timeout_seconds: Number(settingsData.value.disk2vhd_stall_timeout_seconds || 3600),
+    disk2vhd_final_recheck_seconds: Number(settingsData.value.disk2vhd_final_recheck_seconds || 120),
+    disk2vhd_preserve_partial_on_failure: Boolean(settingsData.value.disk2vhd_preserve_partial_on_failure),
     windows_powershell_policy_mode: settingsData.value.windows_powershell_policy_mode || 'strict',
     windows_powershell_poc_bypass_approved: Boolean(settingsData.value.windows_powershell_poc_bypass_approved),
   }

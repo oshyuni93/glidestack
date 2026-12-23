@@ -515,6 +515,12 @@ def get_runtime_settings(
         "windows_disk2vhd_auto_install": settings.windows_disk2vhd_auto_install,
         "windows_cleanup_remote_temp_vhdx": settings.windows_cleanup_remote_temp_vhdx,
         "windows_temp_capture_dir": settings.windows_temp_capture_dir,
+        "disk2vhd_poll_interval_seconds": settings.disk2vhd_poll_interval_seconds,
+        "disk2vhd_startup_grace_seconds": settings.disk2vhd_startup_grace_seconds,
+        "disk2vhd_stall_warning_seconds": settings.disk2vhd_stall_warning_seconds,
+        "disk2vhd_stall_timeout_seconds": settings.disk2vhd_stall_timeout_seconds,
+        "disk2vhd_final_recheck_seconds": settings.disk2vhd_final_recheck_seconds,
+        "disk2vhd_preserve_partial_on_failure": settings.disk2vhd_preserve_partial_on_failure,
         "windows_virtio_container_disk_image": settings.windows_virtio_container_disk_image,
         "windows_staging_smb_share": settings.windows_staging_smb_share,
         "windows_staging_smb_local_path": settings.windows_staging_smb_local_path,
@@ -646,6 +652,18 @@ def update_runtime_settings(
         updates["windows_cleanup_remote_temp_vhdx"] = bool(req.windows_cleanup_remote_temp_vhdx)
     if req.windows_temp_capture_dir is not None:
         updates["windows_temp_capture_dir"] = req.windows_temp_capture_dir.strip()
+    if req.disk2vhd_poll_interval_seconds is not None:
+        updates["disk2vhd_poll_interval_seconds"] = max(5, min(120, int(req.disk2vhd_poll_interval_seconds)))
+    if req.disk2vhd_startup_grace_seconds is not None:
+        updates["disk2vhd_startup_grace_seconds"] = max(30, min(1800, int(req.disk2vhd_startup_grace_seconds)))
+    if req.disk2vhd_stall_warning_seconds is not None:
+        updates["disk2vhd_stall_warning_seconds"] = max(60, min(7200, int(req.disk2vhd_stall_warning_seconds)))
+    if req.disk2vhd_stall_timeout_seconds is not None:
+        updates["disk2vhd_stall_timeout_seconds"] = max(300, min(28800, int(req.disk2vhd_stall_timeout_seconds)))
+    if req.disk2vhd_final_recheck_seconds is not None:
+        updates["disk2vhd_final_recheck_seconds"] = max(15, min(600, int(req.disk2vhd_final_recheck_seconds)))
+    if req.disk2vhd_preserve_partial_on_failure is not None:
+        updates["disk2vhd_preserve_partial_on_failure"] = bool(req.disk2vhd_preserve_partial_on_failure)
     if req.windows_virtio_container_disk_image is not None:
         updates["windows_virtio_container_disk_image"] = req.windows_virtio_container_disk_image.strip()
 

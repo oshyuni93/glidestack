@@ -643,45 +643,108 @@ function Find-Disk2vhdOutput([string]$dirPath, [string]$exactPath, [string]$pref
   return $null
 }
 
-function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$outDir, [string]$prefix, [int]$stallTimeoutSec, [int]$growthStallTimeoutSec = 900) {
+function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$outDir, [string]$prefix, [int]$startupGraceSec = {startup_grace_sec}, [int]$stallTimeoutSec = {stall_timeout_sec}) {
+  $pollSec = [Math]::Max(5, [int]{poll_interval_sec})
+  $warnSec = [Math]::Max(60, [int]{stall_warning_sec})
+  $recheckSec = [Math]::Max(15, [int]{final_recheck_sec})
+  $maxWallSec = 28800
   Get-ChildItem -Path $outDir -Filter "${prefix}*.vhdx" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
   Remove-Item -Path $outFile -Force -ErrorAction SilentlyContinue
-  $cleanTokens = New-Object 'System.Collections.Generic.List[string]'
+  $cleanFlags = New-Object 'System.Collections.Generic.List[string]'
+  $cleanVols = New-Object 'System.Collections.Generic.List[string]'
   $seenTok = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
   foreach ($tk in $tokens) {
     $tTrim = ([string]$tk).Trim()
-    if ($tTrim -and $seenTok.Add($tTrim)) { $cleanTokens.Add($tTrim) }
+    if (-not $tTrim) { continue }
+    if ($tTrim -ieq '-c' -or $tTrim -ieq '-h') {
+      if ($seenTok.Add($tTrim.ToLower())) { $cleanFlags.Add($tTrim.ToLower()) }
+    } elseif ($tTrim -match '^([A-Za-z]):\\*$') {
+      $normD = "$($Matches[1].ToUpper()):"
+      if ($seenTok.Add($normD)) { $cleanVols.Add($normD) }
+    } else {
+      if ($seenTok.Add($tTrim)) { $cleanVols.Add($tTrim) }
+    }
   }
-  # EULA is accepted via HKCU:\Software\Sysinternals\Disk2vhd\EulaAccepted=1 above;
-  # Disk2vhd CLI only accepts [-c] [-h] <drives|*> <vhdfile> and pops up a Usage dialog if an EULA flag is passed.
-  $argList = @($cleanTokens) + @($outFile)
+  $argList = @($cleanFlags) + @($cleanVols) + @($outFile)
   $proc = Start-Process -FilePath '{disk2vhd_exe}' -ArgumentList $argList -PassThru -NoNewWindow
   $null = $proc.Handle
   $waited = 0
   $created = $false
   $lastSize = [int64]0
-  $noGrowthSec = 0
+  $lastWriteTicks = [int64]0
+  $lastReadBytes = [int64]0
+  $lastWriteBytes = [int64]0
+  $lastReadOps = [int64]0
+  $lastWriteOps = [int64]0
+  $lastCpuMs = [double]0
+  $noProgressSec = 0
+  $stallWarned = $false
   while (-not $proc.HasExited) {
-    Start-Sleep -Seconds 5
-    $waited += 5
+    Start-Sleep -Seconds $pollSec
+    $waited += $pollSec
+    $progressed = $false
     $found = Find-Disk2vhdOutput $outDir $outFile $prefix
     if ($found) {
       $created = $true
       $curSize = [int64]$found.Length
-      if ($curSize -gt $lastSize) {
-        $lastSize = $curSize
-        $noGrowthSec = 0
-      } else {
-        $noGrowthSec += 5
+      $curTicks = [int64]$found.LastWriteTimeUtc.Ticks
+      if ($curSize -gt $lastSize -or $curTicks -gt $lastWriteTicks) {
+        $lastSize = [Math]::Max($lastSize, $curSize)
+        $lastWriteTicks = [Math]::Max($lastWriteTicks, $curTicks)
+        $progressed = $true
       }
-      if (($waited % 15) -eq 0) {
-        Write-P2VStageStatus @{ state = 'capturing_vhdx'; target_dir = $outDir; target_path = $outFile; stem_name = $prefix; bytes_written = $lastSize; estimated_bytes = $diskUsedEst }
+    }
+    try {
+      $proc.Refresh()
+      $curCpu = [double]$proc.TotalProcessorTime.TotalMilliseconds
+      if ($curCpu -gt $lastCpuMs) { $lastCpuMs = $curCpu; $progressed = $true }
+    } catch {}
+    try {
+      $wmiP = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($proc.Id)" -ErrorAction SilentlyContinue
+      if ($wmiP) {
+        $rb = [int64]$wmiP.ReadTransferCount
+        $wb = [int64]$wmiP.WriteTransferCount
+        $ro = [int64]$wmiP.ReadOperationCount
+        $wo = [int64]$wmiP.WriteOperationCount
+        if ($rb -gt $lastReadBytes -or $wb -gt $lastWriteBytes -or $ro -gt $lastReadOps -or $wo -gt $lastWriteOps) {
+          $lastReadBytes = [Math]::Max($lastReadBytes, $rb)
+          $lastWriteBytes = [Math]::Max($lastWriteBytes, $wb)
+          $lastReadOps = [Math]::Max($lastReadOps, $ro)
+          $lastWriteOps = [Math]::Max($lastWriteOps, $wo)
+          $progressed = $true
+        }
       }
-      if ($noGrowthSec -ge $growthStallTimeoutSec) {
-        $winTitle = ''
-        try { $proc.Refresh(); $winTitle = [string]$proc.MainWindowTitle } catch {}
-        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-        return [PSCustomObject]@{ ok = $false; stalled = $true; stalled_after_create = $true; last_size = $lastSize; exit_code = -998; win_title = $winTitle; args = ($argList -join ' ') }
+    } catch {}
+    if ($progressed) {
+      $noProgressSec = 0
+      $stallWarned = $false
+    } else {
+      $noProgressSec += $pollSec
+    }
+    if ($created) {
+      if ($noProgressSec -ge $warnSec -and -not $stallWarned) { $stallWarned = $true }
+      Write-P2VStageStatus @{
+        state = 'capturing_vhdx'; target_dir = $outDir; target_path = $outFile; stem_name = $prefix;
+        bytes_written = $lastSize; estimated_bytes = $diskUsedEst;
+        no_progress_sec = $noProgressSec; stall_warning = $stallWarned;
+        proc_read_bytes = $lastReadBytes; proc_write_bytes = $lastWriteBytes; proc_cpu_ms = [math]::Round($lastCpuMs, 1)
+      }
+      if ($noProgressSec -ge $stallTimeoutSec -or $waited -ge $maxWallSec) {
+        Start-Sleep -Seconds $recheckSec
+        $recheckProg = $false
+        $f2 = Find-Disk2vhdOutput $outDir $outFile $prefix
+        if ($f2 -and ([int64]$f2.Length -gt $lastSize -or [int64]$f2.LastWriteTimeUtc.Ticks -gt $lastWriteTicks)) { $recheckProg = $true }
+        try {
+          $wmiP2 = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($proc.Id)" -ErrorAction SilentlyContinue
+          if ($wmiP2 -and ([int64]$wmiP2.ReadTransferCount -gt $lastReadBytes -or [int64]$wmiP2.WriteTransferCount -gt $lastWriteBytes)) { $recheckProg = $true }
+        } catch {}
+        if (-not $recheckProg -or $waited -ge $maxWallSec) {
+          $winTitle = ''
+          try { $proc.Refresh(); $winTitle = [string]$proc.MainWindowTitle } catch {}
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          return [PSCustomObject]@{ ok = $false; stalled = $true; stalled_after_create = $true; last_size = $lastSize; exit_code = -998; win_title = $winTitle; args = ($argList -join ' '); metrics = "read=${lastReadBytes}B,write=${lastWriteBytes}B,rops=${lastReadOps},wops=${lastWriteOps},cpu=$([math]::Round($lastCpuMs,0))ms,no_prog=${noProgressSec}s" }
+        }
+        $noProgressSec = 0
       }
     }
     if (-not $created -and $waited -ge 20) {
@@ -689,14 +752,14 @@ function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$ou
       try { $proc.Refresh(); $earlyTitle = [string]$proc.MainWindowTitle } catch {}
       if ($earlyTitle -ceq 'Disk2Vhd') {
         Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-        return [PSCustomObject]@{ ok = $false; stalled = $true; stalled_after_create = $false; last_size = [int64]0; exit_code = -997; win_title = $earlyTitle; args = ($argList -join ' ') }
+        return [PSCustomObject]@{ ok = $false; stalled = $true; stalled_after_create = $false; last_size = [int64]0; exit_code = -997; win_title = $earlyTitle; args = ($argList -join ' '); metrics = "early_usage_popup" }
       }
     }
-    if (-not $created -and $waited -ge $stallTimeoutSec) {
+    if (-not $created -and $waited -ge $startupGraceSec) {
       $winTitle = ''
       try { $proc.Refresh(); $winTitle = [string]$proc.MainWindowTitle } catch {}
       Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-      return [PSCustomObject]@{ ok = $false; stalled = $true; stalled_after_create = $false; last_size = [int64]0; exit_code = -999; win_title = $winTitle; args = ($argList -join ' ') }
+      return [PSCustomObject]@{ ok = $false; stalled = $true; stalled_after_create = $false; last_size = [int64]0; exit_code = -999; win_title = $winTitle; args = ($argList -join ' '); metrics = "startup_grace_exceeded=${startupGraceSec}s" }
     }
   }
   $proc.WaitForExit()
@@ -706,11 +769,13 @@ function Invoke-Disk2vhdAttempt([string[]]$tokens, [string]$outFile, [string]$ou
     if ($foundFinal.FullName -ine $outFile) {
       Move-Item -Path $foundFinal.FullName -Destination $outFile -Force
     }
-    return [PSCustomObject]@{ ok = $true; stalled = $false; stalled_after_create = $false; last_size = [int64]$foundFinal.Length; exit_code = 0; win_title = ''; args = ($argList -join ' ') }
+    return [PSCustomObject]@{ ok = $true; stalled = $false; stalled_after_create = $false; last_size = [int64]$foundFinal.Length; exit_code = 0; win_title = ''; args = ($argList -join ' '); metrics = "ok" }
   }
-  return [PSCustomObject]@{ ok = $false; stalled = $false; stalled_after_create = $false; last_size = $lastSize; exit_code = $code; win_title = ''; args = ($argList -join ' ') }
+  return [PSCustomObject]@{ ok = $false; stalled = $false; stalled_after_create = $false; last_size = $lastSize; exit_code = $code; win_title = ''; args = ($argList -join ' '); metrics = "exit=$code" }
 }
 
+$jobStartedLocal = Get-Date
+$captureSucceeded = $false
 $tempMounts = @()
 $tempMountVolLetters = @()
 try {
@@ -810,7 +875,7 @@ try {
     } catch {}
   }
 
-  $res = Invoke-Disk2vhdAttempt $volTokens $targetPath $targetDir $stemName 180 900
+  $res = Invoke-Disk2vhdAttempt $volTokens $targetPath $targetDir $stemName {startup_grace_sec} {stall_timeout_sec}
 
   # Automatic fallback: if '*' stalled/failed (common on Windows 10/11 disks with OEM/WinRE Recovery partitions),
   # retry using explicit lettered volumes (via Storage module if loaded, or pure .NET DriveInfo fallback).
@@ -838,9 +903,9 @@ try {
     }
     if ($explicitLetters.Count -gt 0) {
       $fallbackTokens = & $mountBootParts $explicitLetters
-      $res = Invoke-Disk2vhdAttempt $fallbackTokens $targetPath $targetDir $stemName 180 900
+      $res = Invoke-Disk2vhdAttempt $fallbackTokens $targetPath $targetDir $stemName {startup_grace_sec} {stall_timeout_sec}
       if (-not $res.ok) {
-        $res = Invoke-Disk2vhdAttempt (@('-c') + $fallbackTokens) $targetPath $targetDir $stemName 180 900
+        $res = Invoke-Disk2vhdAttempt (@('-c') + $fallbackTokens) $targetPath $targetDir $stemName {startup_grace_sec} {stall_timeout_sec}
       }
     }
   }
@@ -849,7 +914,7 @@ try {
   # or VSS snapshot error on data disks), retry with '-c' (direct volume copy without VSS).
   if (-not $res.ok -and ($volTokens -notcontains '-c')) {
     $directTokens = @('-c') + $volTokens
-    $res = Invoke-Disk2vhdAttempt $directTokens $targetPath $targetDir $stemName 180 900
+    $res = Invoke-Disk2vhdAttempt $directTokens $targetPath $targetDir $stemName {startup_grace_sec} {stall_timeout_sec}
   }
 
   if (-not $res.ok) {
@@ -859,27 +924,39 @@ try {
     } catch {}
     $vssEvts = ''
     try {
-      $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'VSS'; Level = 1,2 } -MaxEvents 3 -ErrorAction SilentlyContinue)
+      $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'VSS'; Level = 1,2; StartTime = $jobStartedLocal } -MaxEvents 5 -ErrorAction SilentlyContinue)
       if ($ev.Count -gt 0) {
-        $vssEvts = ' | VSS Events: ' + (($ev | ForEach-Object { "$($_.TimeCreated.ToString('HH:mm:ss')):$($_.Message -replace '\s+',' ')" }) -join ' ; ')
+        $vssEvts = ' | Job VSS Events: ' + (($ev | ForEach-Object {
+          $hrM = [regex]::Match($_.Message, '0x[0-9a-fA-F]{8}')
+          $hrTxt = if ($hrM.Success) { " HR=$($hrM.Value)" } else { '' }
+          "$($_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) [EventID=$($_.Id) Provider=$($_.ProviderName)$hrTxt]: $($_.Message -replace '\s+',' ')"
+        }) -join ' ; ')
+      } else {
+        $vssEvts = " | Job VSS Events: none since $($jobStartedLocal.ToString('HH:mm:ss'))"
       }
     } catch {}
     $dirFiles = (@(Get-ChildItem -Path $targetDir -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name)($($_.Length)B)" }) -join ', ')
     $titleNote = if ($res.win_title) { " | Window='$($res.win_title)'" } else { '' }
+    $metricNote = if ($res.metrics) { " | Metrics=[$($res.metrics)]" } else { '' }
     if ($res.stalled -and $res.stalled_after_create) {
-      throw "Disk2vhd stalled with no file growth for 900s at $($res.last_size)B on '$targetPath' (args=$($res.args) | Drives=[$volDiag] | TempFiles=[$dirFiles]$titleNote$vssEvts)"
+      throw "Disk2vhd stalled with zero multi-metric progress for {stall_timeout_sec}s (+{final_recheck_sec}s recheck) at $($res.last_size)B on '$targetPath' (args=$($res.args)$metricNote | Drives=[$volDiag] | TempFiles=[$dirFiles]$titleNote$vssEvts)"
     }
     if ($res.stalled) {
-      throw "Disk2vhd stalled for 180s without creating '$targetPath' (args=$($res.args) | Drives=[$volDiag] | TempFiles=[$dirFiles]$titleNote$vssEvts)"
+      throw "Disk2vhd stalled for {startup_grace_sec}s without creating '$targetPath' (args=$($res.args)$metricNote | Drives=[$volDiag] | TempFiles=[$dirFiles]$titleNote$vssEvts)"
     }
-    throw "Disk2vhd failed (exit=$($res.exit_code) | args=$($res.args) | Drives=[$volDiag] | TempFiles=[$dirFiles]$vssEvts)"
+    throw "Disk2vhd failed (exit=$($res.exit_code) | args=$($res.args)$metricNote | Drives=[$volDiag] | TempFiles=[$dirFiles]$vssEvts)"
   }
+  $captureSucceeded = $true
 } finally {
   foreach ($tm in $tempMounts) {
     try { Remove-PartitionAccessPath -DiskNumber $tm.DiskNumber -PartitionNumber $tm.PartitionNumber -AccessPath $tm.AccessPath -ErrorAction SilentlyContinue } catch {}
   }
   foreach ($ml in $tempMountVolLetters) {
     try { & mountvol.exe $ml /D 2>$null | Out-Null } catch {}
+  }
+  if (-not $captureSucceeded -and '{preserve_partial_on_failure}' -ne '1') {
+    Get-ChildItem -Path $targetDir -Filter "${stemName}*.vhdx" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path $targetPath -Force -ErrorAction SilentlyContinue
   }
 }
 if (-not (Test-Path $targetPath)) { throw "Disk2vhd completed but output file '$targetPath' was not found" }
