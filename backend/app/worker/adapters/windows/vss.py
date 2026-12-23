@@ -15,6 +15,31 @@ from app.worker.adapters.windows.winrm_client import (
 
 _HEALTHY_LAST_ERRORS = {"no error", "none", "", "오류 없음"}
 
+# Official WMI Win32_ShadowCopy.Create ReturnValue codes (VSS-005 / VSS-008)
+VSS_RETURN_VALUE_MAP: Dict[int, Dict[str, Any]] = {
+    0: {"code": "SUCCESS", "retryable": False, "desc": "Success"},
+    1: {"code": "ACCESS_DENIED", "retryable": False, "desc": "Access denied (check WinRM Administrator privileges)"},
+    2: {"code": "INVALID_ARGUMENT", "retryable": False, "desc": "Invalid argument"},
+    3: {"code": "VOLUME_NOT_FOUND", "retryable": False, "desc": "Specified volume was not found"},
+    4: {"code": "VOLUME_NOT_SUPPORTED", "retryable": False, "desc": "Specified volume is not supported for shadow copies"},
+    5: {"code": "UNSUPPORTED_CONTEXT", "retryable": False, "desc": "Unsupported shadow copy context"},
+    6: {"code": "UNSUPPORTED_OR_INSUFFICIENT_STORAGE", "retryable": False, "desc": "Unsupported volume or insufficient VSS shadow storage (often caused by small System Reserved partition or full diff area)"},
+    7: {"code": "SHADOW_COPY_IN_USE", "retryable": True, "desc": "Shadow copy provider is currently in use"},
+    8: {"code": "MAX_SHADOW_COPIES_REACHED", "retryable": False, "desc": "Maximum number of shadow copies reached"},
+    9: {"code": "ANOTHER_SHADOW_IN_PROGRESS", "retryable": True, "desc": "Another shadow copy creation is already in progress"},
+    10: {"code": "PROVIDER_VETO", "retryable": True, "desc": "Shadow copy provider vetoed the operation"},
+    11: {"code": "PROVIDER_NOT_REGISTERED", "retryable": False, "desc": "Shadow copy provider not registered"},
+    12: {"code": "PROVIDER_FAILURE", "retryable": True, "desc": "Shadow copy provider failure"},
+    13: {"code": "UNKNOWN_ERROR", "retryable": False, "desc": "Unknown VSS error"},
+}
+
+
+def classify_vss_return_value(return_value: int) -> Dict[str, Any]:
+    return VSS_RETURN_VALUE_MAP.get(
+        int(return_value),
+        {"code": f"VSS_ERR_{return_value}", "retryable": False, "desc": f"Unexpected Win32_ShadowCopy.Create ReturnValue={return_value}"},
+    )
+
 
 def is_vss_writer_healthy(writer: Dict[str, str]) -> bool:
     """
@@ -153,27 +178,124 @@ def create_windows_vss_snapshot(
             time.sleep(3)
         eval_res = evaluate_vss_writers(writers, allow_crash_consistent=allow_crash)
 
-        default_create_ps = """$res = (Get-WmiObject -List Win32_ShadowCopy).Create('{volume}', 'ClientAccessible')
-if ($res.ReturnValue -ne 0) { throw "Win32_ShadowCopy.Create failed with ReturnValue=$($res.ReturnValue)" }
+        default_create_ps = r"""$ErrorActionPreference = 'Stop'
+$targetVol = '{volume}'
+$volObj = $null
+try {
+  $allVols = @(Get-CimInstance -ClassName Win32_Volume -ErrorAction Stop)
+} catch {
+  $allVols = @(Get-WmiObject -Class Win32_Volume -ErrorAction SilentlyContinue)
+}
+$normTarget = $targetVol.TrimEnd('\').ToUpper()
+foreach ($v in $allVols) {
+  $dl = ([string]$v.DriveLetter).TrimEnd('\').ToUpper()
+  $did = ([string]$v.DeviceID).TrimEnd('\').ToUpper()
+  $nm = ([string]$v.Name).TrimEnd('\').ToUpper()
+  if (($dl -and $dl -eq $normTarget) -or ($did -and $did -eq $normTarget) -or ($nm -and $nm -eq $normTarget)) {
+    $volObj = $v
+    break
+  }
+}
+
+$volGuid = if ($volObj -and $volObj.DeviceID) { [string]$volObj.DeviceID } else { $targetVol }
+$volLabel = if ($volObj -and $volObj.Label) { [string]$volObj.Label } else { '' }
+$volFs = if ($volObj -and $volObj.FileSystem) { [string]$volObj.FileSystem } else { '' }
+$volSizeMb = if ($volObj -and $volObj.Capacity) { [math]::Round([double]$volObj.Capacity / 1MB, 2) } else { 0 }
+$volFreeMb = if ($volObj -and $volObj.FreeSpace) { [math]::Round([double]$volObj.FreeSpace / 1MB, 2) } else { 0 }
+$isSysVol = [bool]($volObj -and $volObj.SystemVolume)
+$isBootVol = [bool]($volObj -and $volObj.BootVolume)
+
+# VSS-001 / VSS-002: Dedicated System Reserved partition (SystemVolume=True, BootVolume=False) or non-NTFS EFI/ESP
+# must NOT be passed to Win32_ShadowCopy.Create (avoids ReturnValue=6 on 47~500MB System Reserved volumes).
+# It remains included in P2V replication via SYSTEM_PARTITION_COPY (boot partition preservation).
+if ($volObj -and (($isSysVol -and -not $isBootVol) -or ($volFs -and $volFs.ToUpper() -ne 'NTFS') -or ($volSizeMb -gt 0 -and $volSizeMb -lt 100 -and -not $isBootVol))) {
+  [PSCustomObject]@{
+    strategy = 'SYSTEM_PARTITION_COPY'
+    shadow_id = ''
+    device_object = ''
+    volume_name = $targetVol
+    volume_guid = $volGuid
+    volume_label = $volLabel
+    filesystem = $volFs
+    size_mb = $volSizeMb
+    free_mb = $volFreeMb
+    system_volume = $isSysVol
+    boot_volume = $isBootVol
+    return_value = 0
+  } | ConvertTo-Json -Compress
+  exit 0
+}
+
+$res = (Get-WmiObject -List Win32_ShadowCopy).Create($targetVol, 'ClientAccessible')
+if ($res.ReturnValue -ne 0) {
+  throw "Win32_ShadowCopy.Create failed with ReturnValue=$($res.ReturnValue) [Volume=$targetVol, VolumeGUID=$volGuid, Label=$volLabel, FS=$volFs, SizeMB=$volSizeMb, FreeMB=$volFreeMb, SystemVolume=$isSysVol, BootVolume=$isBootVol]"
+}
 $sc = Get-WmiObject Win32_ShadowCopy | Where-Object { $_.ID -eq $res.ShadowID }
 [PSCustomObject]@{
+  strategy = 'VSS_SNAPSHOT'
   shadow_id = [string]$res.ShadowID
   device_object = [string]$sc.DeviceObject
   volume_name = [string]$sc.VolumeName
+  volume_guid = $volGuid
+  volume_label = $volLabel
+  filesystem = $volFs
+  size_mb = $volSizeMb
+  free_mb = $volFreeMb
+  system_volume = $isSysVol
+  boot_volume = $isBootVol
+  return_value = 0
 } | ConvertTo-Json -Compress
 """
         create_ps = render_script_template(
             get_active_script("windows_vss_create", default_create_ps),
             {"volume": volume},
         )
-        rc_c, out_c, err_c = run_powershell(session, create_ps)
-        if rc_c != 0 or not out_c:
-            raise RuntimeError(f"SNAPSHOT_CREATE_FAILED: Windows VSS Shadow Copy creation failed: {err_c}")
+        # VSS-008: Retry transient VSS ReturnValues (e.g. ReturnValue=7/9/10/12) up to 3 attempts
+        rc_c, out_c, err_c = 1, "", ""
+        for vss_attempt in range(3):
+            rc_c, out_c, err_c = run_powershell(session, create_ps)
+            if rc_c == 0 and out_c:
+                break
+            import re as _re
+            m_rv = _re.search(r"ReturnValue=(\d+)", f"{err_c} {out_c}")
+            rv_num = int(m_rv.group(1)) if m_rv else -1
+            rv_info = classify_vss_return_value(rv_num) if rv_num >= 0 else {"retryable": False, "desc": ""}
+            if not rv_info.get("retryable") or vss_attempt == 2:
+                extra = f" ({rv_info['code']}: {rv_info['desc']})" if rv_num >= 0 else ""
+                raise RuntimeError(
+                    f"SNAPSHOT_CREATE_FAILED: Windows VSS Shadow Copy creation failed for volume '{volume}'{extra}: {err_c or out_c}"
+                )
+            time.sleep(5 * (vss_attempt + 1))
 
         sc_info = json.loads(out_c)
+        strategy = sc_info.get("strategy") or "VSS_SNAPSHOT"
+        gen_id = f"gen-win-{uuid.uuid4().hex[:8]}"
+        if strategy == "SYSTEM_PARTITION_COPY":
+            vol_guid = sc_info.get("volume_guid") or volume
+            checksum = hashlib.sha256(f"{source_id}:{disk_id}:syspart:{vol_guid}:{gen_id}".encode()).hexdigest()
+            return {
+                "snapshot_ref": f"syspart://{vol_guid}",
+                "shadow_id": "",
+                "mechanism": "SYSTEM_PARTITION_COPY",
+                "vss_state": "SYSTEM_PARTITION_BYPASS_VSS",
+                "consistency_level": eval_res["consistency_level"],
+                "consistency_evidence": (
+                    f"Dedicated System/Boot partition detected (Volume={volume}, VolumeGUID={vol_guid}, "
+                    f"SizeMB={sc_info.get('size_mb')}, FreeMB={sc_info.get('free_mb')}, "
+                    f"SystemVolume={sc_info.get('system_volume')}, BootVolume={sc_info.get('boot_volume')}). "
+                    f"Excluded from Win32_ShadowCopy.Create to avoid ReturnValue=6; preserved via SYSTEM_PARTITION_COPY."
+                ),
+                "generation_id": gen_id,
+                "cow_allocated_bytes": 0,
+                "cow_used_bytes": 0,
+                "cow_usage_percent": 0.0,
+                "status": "ACTIVE",
+                "checksum": checksum,
+                "volume_guid": vol_guid,
+            }
+
         shadow_id = sc_info["shadow_id"]
         device_obj = sc_info.get("device_object") or shadow_id
-        gen_id = f"gen-win-{uuid.uuid4().hex[:8]}"
         checksum = hashlib.sha256(f"{source_id}:{disk_id}:{shadow_id}:{gen_id}".encode()).hexdigest()
 
         return {
@@ -189,6 +311,7 @@ $sc = Get-WmiObject Win32_ShadowCopy | Where-Object { $_.ID -eq $res.ShadowID }
             "cow_usage_percent": 0.0,
             "status": "ACTIVE",
             "checksum": checksum,
+            "volume_guid": sc_info.get("volume_guid") or "",
         }
 
     # --- Simulation mode ---
@@ -228,19 +351,22 @@ $sc = Get-WmiObject Win32_ShadowCopy | Where-Object { $_.ID -eq $res.ShadowID }
 
 
 def delete_windows_vss_snapshot(snapshot_ref: str, options: Dict[str, Any]) -> Dict[str, Any]:
-    """Delete Windows VSS shadow copy only after replication verification completes."""
-    if not options.get("replication_verified", False):
+    """Delete Windows VSS shadow copy after replication verification or on snapshot-creation rollback."""
+    if str(options.get("mechanism") or "").upper() == "SYSTEM_PARTITION_COPY" or str(snapshot_ref or "").startswith("syspart://"):
+        return {"snapshot_id": snapshot_ref, "status": "RELEASED"}
+    if not options.get("replication_verified", False) and not options.get("force_cleanup_on_failure", False):
         raise RuntimeError(
             "SNAPSHOT_DELETE_FORBIDDEN: Cannot delete VSS snapshot before replication verification."
         )
     if settings.execution_mode == "production" and options.get("connection_info"):
         shadow_id = options.get("shadow_id") or snapshot_ref
-        session = open_winrm_session(options["connection_info"])
-        delete_ps = render_script_template(
-            get_active_script("windows_vss_delete", "vssadmin delete shadows /Shadow='{shadow_id}' /Quiet"),
-            {"shadow_id": shadow_id},
-        )
-        rc, _, err = run_powershell(session, delete_ps)
-        if rc != 0:
-            raise RuntimeError(f"SNAPSHOT_CLEANUP_FAILED: vssadmin delete failed: {err}")
+        if shadow_id:
+            session = open_winrm_session(options["connection_info"])
+            delete_ps = render_script_template(
+                get_active_script("windows_vss_delete", "vssadmin delete shadows /Shadow='{shadow_id}' /Quiet"),
+                {"shadow_id": shadow_id},
+            )
+            rc, _, err = run_powershell(session, delete_ps)
+            if rc != 0:
+                raise RuntimeError(f"SNAPSHOT_CLEANUP_FAILED: vssadmin delete failed: {err}")
     return {"snapshot_id": snapshot_ref, "status": "RELEASED"}

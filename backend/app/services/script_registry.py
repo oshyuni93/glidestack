@@ -332,15 +332,71 @@ echo "CUTOVER_QUIESCE_READY"
         "os_type": "Windows",
         "stage": "VSS Shadow Copy Create",
         "name": "Windows VSS Shadow Copy 생성",
-        "description": "치환 변수: {volume}. Win32_ShadowCopy.Create로 VSS 스냅샷을 생성하고 ShadowID와 DeviceObject를 JSON으로 반환합니다.",
+        "description": "치환 변수: {volume}. Win32_Volume으로 전용 시스템 예약 파티션(SystemVolume=True, BootVolume=False)을 분리(SYSTEM_PARTITION_COPY)하고, 일반 NTFS 볼륨에 Win32_ShadowCopy.Create로 VSS 스냅샷을 생성하며 실패 시 Volume GUID/용량 진단 정보를 출력합니다.",
         "interpreter": "powershell",
-        "content": r"""$res = (Get-WmiObject -List Win32_ShadowCopy).Create('{volume}', 'ClientAccessible')
-if ($res.ReturnValue -ne 0) { throw "Win32_ShadowCopy.Create failed with ReturnValue=$($res.ReturnValue)" }
+        "content": r"""$ErrorActionPreference = 'Stop'
+$targetVol = '{volume}'
+$volObj = $null
+try {
+  $allVols = @(Get-CimInstance -ClassName Win32_Volume -ErrorAction Stop)
+} catch {
+  $allVols = @(Get-WmiObject -Class Win32_Volume -ErrorAction SilentlyContinue)
+}
+$normTarget = $targetVol.TrimEnd('\').ToUpper()
+foreach ($v in $allVols) {
+  $dl = ([string]$v.DriveLetter).TrimEnd('\').ToUpper()
+  $did = ([string]$v.DeviceID).TrimEnd('\').ToUpper()
+  $nm = ([string]$v.Name).TrimEnd('\').ToUpper()
+  if (($dl -and $dl -eq $normTarget) -or ($did -and $did -eq $normTarget) -or ($nm -and $nm -eq $normTarget)) {
+    $volObj = $v
+    break
+  }
+}
+
+$volGuid = if ($volObj -and $volObj.DeviceID) { [string]$volObj.DeviceID } else { $targetVol }
+$volLabel = if ($volObj -and $volObj.Label) { [string]$volObj.Label } else { '' }
+$volFs = if ($volObj -and $volObj.FileSystem) { [string]$volObj.FileSystem } else { '' }
+$volSizeMb = if ($volObj -and $volObj.Capacity) { [math]::Round([double]$volObj.Capacity / 1MB, 2) } else { 0 }
+$volFreeMb = if ($volObj -and $volObj.FreeSpace) { [math]::Round([double]$volObj.FreeSpace / 1MB, 2) } else { 0 }
+$isSysVol = [bool]($volObj -and $volObj.SystemVolume)
+$isBootVol = [bool]($volObj -and $volObj.BootVolume)
+
+if ($volObj -and (($isSysVol -and -not $isBootVol) -or ($volFs -and $volFs.ToUpper() -ne 'NTFS') -or ($volSizeMb -gt 0 -and $volSizeMb -lt 100 -and -not $isBootVol))) {
+  [PSCustomObject]@{
+    strategy = 'SYSTEM_PARTITION_COPY'
+    shadow_id = ''
+    device_object = ''
+    volume_name = $targetVol
+    volume_guid = $volGuid
+    volume_label = $volLabel
+    filesystem = $volFs
+    size_mb = $volSizeMb
+    free_mb = $volFreeMb
+    system_volume = $isSysVol
+    boot_volume = $isBootVol
+    return_value = 0
+  } | ConvertTo-Json -Compress
+  exit 0
+}
+
+$res = (Get-WmiObject -List Win32_ShadowCopy).Create($targetVol, 'ClientAccessible')
+if ($res.ReturnValue -ne 0) {
+  throw "Win32_ShadowCopy.Create failed with ReturnValue=$($res.ReturnValue) [Volume=$targetVol, VolumeGUID=$volGuid, Label=$volLabel, FS=$volFs, SizeMB=$volSizeMb, FreeMB=$volFreeMb, SystemVolume=$isSysVol, BootVolume=$isBootVol]"
+}
 $sc = Get-WmiObject Win32_ShadowCopy | Where-Object { $_.ID -eq $res.ShadowID }
 [PSCustomObject]@{
+  strategy = 'VSS_SNAPSHOT'
   shadow_id = [string]$res.ShadowID
   device_object = [string]$sc.DeviceObject
   volume_name = [string]$sc.VolumeName
+  volume_guid = $volGuid
+  volume_label = $volLabel
+  filesystem = $volFs
+  size_mb = $volSizeMb
+  free_mb = $volFreeMb
+  system_volume = $isSysVol
+  boot_volume = $isBootVol
+  return_value = 0
 } | ConvertTo-Json -Compress
 """,
     },

@@ -835,65 +835,85 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
             allow_crash = bool(cons_pol.get("allow_crash_consistent", False))
             app_quiesce_cmd = cons_pol.get("app_quiesce_command")
 
-            for dsk in internal_disks:
-                if dsk.id in active_snapshots:
-                    continue
-                snap_res = adapter.create_snapshot(
-                    source.id,
-                    dsk.id,
-                    {
-                        "device": dsk.device,
-                        "mechanism": source.snapshot_mechanism,
-                        "encryption": dsk.encryption,
-                        "fs_freeze": True,
-                        "allow_crash_consistent": allow_crash,
-                        "app_quiesce_command": app_quiesce_cmd,
-                        "app_quiesce_verified": bool(app_quiesce_cmd),
-                        "app_writer_verified": source.os_type.lower() == "windows",
-                        "connection_info": conn_info,
-                        "disk_metadata": dsk.disk_metadata or {},
-                    },
-                )
-                achieved_level_str = (snap_res.get("consistency_level") or "crash-consistent").lower()
-                req_rank = CONSISTENCY_RANK.get(req_level_str, 2)
-                ach_rank = CONSISTENCY_RANK.get(achieved_level_str, 1)
-                if ach_rank < req_rank and not (allow_crash and achieved_level_str == "crash-consistent"):
-                    raise RuntimeError(
-                        f"CONSISTENCY_VERIFICATION_FAILED: Required '{req_level_str}' but snapshot only achieved "
-                        f"'{snap_res.get('consistency_level')}' (allow_crash_consistent={allow_crash})."
+            created_in_step: List[Snapshot] = []
+            try:
+                for dsk in internal_disks:
+                    if dsk.id in active_snapshots:
+                        continue
+                    snap_res = adapter.create_snapshot(
+                        source.id,
+                        dsk.id,
+                        {
+                            "device": dsk.device,
+                            "mechanism": source.snapshot_mechanism,
+                            "encryption": dsk.encryption,
+                            "fs_freeze": True,
+                            "allow_crash_consistent": allow_crash,
+                            "app_quiesce_command": app_quiesce_cmd,
+                            "app_quiesce_verified": bool(app_quiesce_cmd),
+                            "app_writer_verified": source.os_type.lower() == "windows",
+                            "connection_info": conn_info,
+                            "disk_metadata": dsk.disk_metadata or {},
+                        },
                     )
-                snap_model = Snapshot(
-                    id=f"snp-{uuid.uuid4().hex[:10]}",
-                    job_id=job.id,
-                    disk_id=dsk.id,
-                    snapshot_ref=snap_res["snapshot_ref"],
-                    mechanism=snap_res["mechanism"],
-                    consistency_level=snap_res["consistency_level"],
-                    consistency_evidence=snap_res["consistency_evidence"],
-                    generation_id=snap_res["generation_id"],
-                    cow_allocated_bytes=snap_res["cow_allocated_bytes"],
-                    cow_used_bytes=snap_res["cow_used_bytes"],
-                    cow_usage_percent=snap_res["cow_usage_percent"],
-                    status="VERIFIED",
-                    checksum=snap_res["checksum"],
-                    created_at=utc_now_iso(),
-                )
-                db.add(snap_model)
-                db.flush()
-                active_snapshots[dsk.id] = snap_model
+                    achieved_level_str = (snap_res.get("consistency_level") or "crash-consistent").lower()
+                    req_rank = CONSISTENCY_RANK.get(req_level_str, 2)
+                    ach_rank = CONSISTENCY_RANK.get(achieved_level_str, 1)
+                    if ach_rank < req_rank and not (allow_crash and achieved_level_str == "crash-consistent"):
+                        raise RuntimeError(
+                            f"CONSISTENCY_VERIFICATION_FAILED: Required '{req_level_str}' but snapshot only achieved "
+                            f"'{snap_res.get('consistency_level')}' (allow_crash_consistent={allow_crash})."
+                        )
+                    snap_model = Snapshot(
+                        id=f"snp-{uuid.uuid4().hex[:10]}",
+                        job_id=job.id,
+                        disk_id=dsk.id,
+                        snapshot_ref=snap_res["snapshot_ref"],
+                        mechanism=snap_res["mechanism"],
+                        consistency_level=snap_res["consistency_level"],
+                        consistency_evidence=snap_res["consistency_evidence"],
+                        generation_id=snap_res["generation_id"],
+                        cow_allocated_bytes=snap_res["cow_allocated_bytes"],
+                        cow_used_bytes=snap_res["cow_used_bytes"],
+                        cow_usage_percent=snap_res["cow_usage_percent"],
+                        status="VERIFIED",
+                        checksum=snap_res["checksum"],
+                        created_at=utc_now_iso(),
+                    )
+                    db.add(snap_model)
+                    db.flush()
+                    active_snapshots[dsk.id] = snap_model
+                    created_in_step.append(snap_model)
 
-                record_job_log(
-                    db,
-                    job_id=job.id,
-                    step_id=JobStepType.SNAPSHOT.value,
-                    source_id=source.id,
-                    disk_id=dsk.id,
-                    component=f"{source.os_type.lower()}-adapter",
-                    event_code="SNAPSHOT_CREATED",
-                    message=f"Created {snap_model.mechanism} snapshot '{snap_model.snapshot_ref}' [{snap_model.consistency_level}] (COW usage {snap_model.cow_usage_percent}%).",
-                    duration_ms=310,
-                    trace_id=job.trace_id,
-                )
+                    record_job_log(
+                        db,
+                        job_id=job.id,
+                        step_id=JobStepType.SNAPSHOT.value,
+                        source_id=source.id,
+                        disk_id=dsk.id,
+                        component=f"{source.os_type.lower()}-adapter",
+                        event_code="SNAPSHOT_CREATED",
+                        message=f"Created {snap_model.mechanism} snapshot '{snap_model.snapshot_ref}' [{snap_model.consistency_level}] (COW usage {snap_model.cow_usage_percent}%).",
+                        duration_ms=310,
+                        trace_id=job.trace_id,
+                    )
+            except Exception:
+                # VSS-007: Roll back any snapshots created earlier in this job step so no orphan VSS shadows leak
+                for orphan in created_in_step:
+                    try:
+                        adapter.delete_snapshot(
+                            orphan.snapshot_ref,
+                            {
+                                "force_cleanup_on_failure": True,
+                                "connection_info": conn_info,
+                                "mechanism": orphan.mechanism,
+                            },
+                        )
+                        orphan.status = "RELEASED"
+                        orphan.released_at = utc_now_iso()
+                    except Exception:
+                        pass
+                raise
             _set_step_status(db, job, JobStepType.SNAPSHOT.value, "COMPLETED", 100.0, f"Created {len(active_snapshots)} verified snapshot(s)", 310)
             job.progress = 28.0
             db.commit()
