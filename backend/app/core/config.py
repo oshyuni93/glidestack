@@ -91,6 +91,9 @@ class Settings(BaseModel):
     disk_auto_shrink_drop_trailing_recovery: bool = (
         os.getenv("DISK_AUTO_SHRINK_DROP_TRAILING_RECOVERY", "true").lower() == "true"
     )
+    disk_auto_shrink_failure_policy: str = os.getenv(
+        "DISK_AUTO_SHRINK_FAILURE_POLICY", "fail_fast"
+    ).strip().lower()  # fail_fast | fallback_original
 
     # Worker identity & lease settings
     worker_id: str = os.getenv("WORKER_ID", f"p2v-worker-{os.getpid()}")

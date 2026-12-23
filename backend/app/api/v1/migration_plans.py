@@ -30,7 +30,10 @@ from app.services.audit import record_audit_log, record_job_event, record_job_lo
 from app.services.idempotency import check_idempotency_key, save_idempotency_key
 from app.services.outbox import create_outbox_task_event, dispatch_pending_outbox_events
 from app.services.runtime_settings import ensure_default_infinitystack_endpoint
-from app.worker.conversion.disk_shrink import compute_disk_shrink_plan
+from app.worker.conversion.disk_shrink import (
+    compute_disk_shrink_plan,
+    get_shrink_runtime_diagnostics,
+)
 from app.worker.harvester.client import is_valid_k8s_name, sanitize_k8s_name
 from app.worker.orchestrator import perform_source_discovery
 
@@ -525,6 +528,7 @@ def precheck_plan(
         "storage_class": t_cfg.get("storage_class") or settings.default_storage_class,
         "recommended_staging_bytes_4d": recommended_staging_bytes,
         "disk_shrink_plans": disk_shrink_plans,
+        "shrink_runtime": get_shrink_runtime_diagnostics(),
         "issues": issues,
         "warnings": warnings,
     }

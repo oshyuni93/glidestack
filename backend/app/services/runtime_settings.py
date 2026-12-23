@@ -14,21 +14,45 @@ PERSISTED_SETTING_KEYS = {
     "harvester_namespace",
     "harvester_api_token",
     "harvester_verify_ssl",
+    "harvester_ca_cert_path",
+    "harvester_image_poll_timeout_seconds",
     "staging_base_url",
+    "staging_download_ttl_seconds",
+    "qemu_convert_timeout_seconds",
+    "linux_snapshot_cow_size_gib",
+    "linux_copy_chunk_bytes",
+    "hash_delta_block_size",
     "control_plane_base_url",
+    "agent_grpc_default_port",
     "agent_mtls_enabled",
     "agent_strict_script_allowlist",
     "agent_heartbeat_timeout_seconds",
+    "worker_lease_ttl_seconds",
     "rust_engine_enabled",
     "rust_engine_endpoint",
     "max_retries",
+    "retry_backoff_seconds",
     "default_storage_class",
     "cutover_enforce_sod",
+    "cutover_approval_ttl_minutes",
+    "access_token_expire_minutes",
     "qcow2_compression_enabled",
     "staging_auto_cleanup_intermediates",
     "harvester_image_import_mode",
     "max_backup_image_gib",
     "max_vm_volume_gib",
+    "disk_auto_shrink_enabled",
+    "disk_auto_shrink_threshold_gib",
+    "disk_auto_shrink_headroom_pct",
+    "disk_auto_shrink_drop_trailing_recovery",
+    "disk_auto_shrink_failure_policy",
+    "windows_disk2vhd_path",
+    "windows_disk2vhd_local_cache_path",
+    "windows_disk2vhd_download_url",
+    "windows_disk2vhd_auto_install",
+    "windows_cleanup_remote_temp_vhdx",
+    "windows_temp_capture_dir",
+    "windows_virtio_container_disk_image",
     "windows_staging_smb_share",
     "windows_staging_smb_local_path",
     "windows_staging_smb_username",
@@ -275,10 +299,61 @@ def _apply_setting_value(key: str, value: Any) -> None:
             cleaned = [str(d).strip() for d in value if str(d).strip()]
             if cleaned:
                 settings.dns_servers = cleaned
-    elif key == "agent_heartbeat_timeout_seconds":
-        settings.agent_heartbeat_timeout_seconds = max(15, int(value))
-    elif key == "max_retries":
-        settings.max_retries = max(0, int(value))
+    elif key == "retry_backoff_seconds":
+        if isinstance(value, list):
+            parsed = [max(1, int(x)) for x in value if str(x).strip().isdigit()]
+            if parsed:
+                settings.retry_backoff_seconds = parsed
+    elif key == "disk_auto_shrink_failure_policy":
+        val = str(value).strip().lower()
+        if val in ("fail_fast", "fallback_original"):
+            settings.disk_auto_shrink_failure_policy = val
+    elif key == "harvester_image_import_mode":
+        val = str(value).strip().lower()
+        if val in ("auto", "download", "upload"):
+            settings.harvester_image_import_mode = val
+    elif key == "windows_powershell_policy_mode":
+        val = str(value).strip().lower()
+        if val in ("strict", "poc_bypass"):
+            settings.windows_powershell_policy_mode = val
+    elif key in (
+        "agent_heartbeat_timeout_seconds",
+        "agent_grpc_default_port",
+        "max_retries",
+        "max_backup_image_gib",
+        "max_vm_volume_gib",
+        "disk_auto_shrink_threshold_gib",
+        "disk_auto_shrink_headroom_pct",
+        "staging_download_ttl_seconds",
+        "qemu_convert_timeout_seconds",
+        "linux_snapshot_cow_size_gib",
+        "linux_copy_chunk_bytes",
+        "hash_delta_block_size",
+        "worker_lease_ttl_seconds",
+        "harvester_image_poll_timeout_seconds",
+        "cutover_approval_ttl_minutes",
+        "access_token_expire_minutes",
+    ):
+        bounds = {
+            "agent_heartbeat_timeout_seconds": (15, 3600),
+            "agent_grpc_default_port": (1024, 65535),
+            "max_retries": (0, 20),
+            "max_backup_image_gib": (20, 4096),
+            "max_vm_volume_gib": (20, 16384),
+            "disk_auto_shrink_threshold_gib": (20, 4096),
+            "disk_auto_shrink_headroom_pct": (10, 100),
+            "staging_download_ttl_seconds": (300, 86400),
+            "qemu_convert_timeout_seconds": (300, 86400),
+            "linux_snapshot_cow_size_gib": (1, 1024),
+            "linux_copy_chunk_bytes": (65536, 67108864),
+            "hash_delta_block_size": (65536, 67108864),
+            "worker_lease_ttl_seconds": (30, 3600),
+            "harvester_image_poll_timeout_seconds": (300, 86400),
+            "cutover_approval_ttl_minutes": (10, 10080),
+            "access_token_expire_minutes": (15, 10080),
+        }
+        lo, hi = bounds[key]
+        setattr(settings, key, max(lo, min(hi, int(value))))
     elif key in (
         "harvester_verify_ssl",
         "agent_mtls_enabled",
@@ -287,8 +362,16 @@ def _apply_setting_value(key: str, value: Any) -> None:
         "cutover_enforce_sod",
         "qcow2_compression_enabled",
         "staging_auto_cleanup_intermediates",
+        "disk_auto_shrink_enabled",
+        "disk_auto_shrink_drop_trailing_recovery",
+        "windows_disk2vhd_auto_install",
+        "windows_cleanup_remote_temp_vhdx",
+        "windows_powershell_poc_bypass_approved",
     ):
-        setattr(settings, key, bool(value))
+        if isinstance(value, str):
+            setattr(settings, key, value.strip().lower() in ("true", "1", "yes", "on"))
+        else:
+            setattr(settings, key, bool(value))
     else:
         setattr(settings, key, str(value))
 

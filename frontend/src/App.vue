@@ -1751,6 +1751,42 @@
                     </template>
                   </td>
                 </tr>
+                <tr>
+                  <th scope="row">대용량 디스크 자동 축소 (2-Tier)</th>
+                  <td>
+                    <span class="badge" :class="settingsData.disk_auto_shrink_enabled !== false ? 'badge-success' : 'badge-secondary'">
+                      {{ settingsData.disk_auto_shrink_enabled !== false ? '활성' : '비활성' }}
+                    </span>
+                    <span style="margin-left: 0.4rem; font-size: 0.78rem;">
+                      기준 ≥ <strong>{{ settingsData.disk_auto_shrink_threshold_gib ?? 300 }} GiB</strong> ·
+                      여유율 <strong>+{{ settingsData.disk_auto_shrink_headroom_pct ?? 30 }}%</strong> ·
+                      실패 시 <code>{{ settingsData.disk_auto_shrink_failure_policy || 'fail_fast' }}</code>
+                    </span>
+                  </td>
+                  <th scope="row">변환·복제 타임아웃 / 블록 크기</th>
+                  <td style="font-size: 0.78rem;">
+                    QCOW2 <code>{{ settingsData.qemu_convert_timeout_seconds ?? 3600 }}s</code> ·
+                    URL TTL <code>{{ settingsData.staging_download_ttl_seconds ?? 14400 }}s</code> ·
+                    LVM COW <code>{{ settingsData.linux_snapshot_cow_size_gib ?? 16 }} GiB</code> ·
+                    Chunk/Delta <code>{{ Math.round((settingsData.linux_copy_chunk_bytes || 4194304) / 1048576) }}/{{ Math.round((settingsData.hash_delta_block_size || 4194304) / 1048576) }} MiB</code>
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">Windows 캡처 · VirtIO · PowerShell</th>
+                  <td style="font-size: 0.78rem;">
+                    Disk2vhd <code>{{ settingsData.windows_disk2vhd_path || 'C:\\Tools\\disk2vhd64.exe' }}</code> ·
+                    임시 <code>{{ settingsData.windows_temp_capture_dir || 'C:\\P2VTemp' }}</code> ·
+                    PS 정책 <span class="badge" :class="settingsData.windows_powershell_policy_mode === 'poc_bypass' ? 'badge-warn' : 'badge-success'">{{ settingsData.windows_powershell_policy_mode || 'strict' }}</span>
+                  </td>
+                  <th scope="row">운영 TTL · 백오프 · JWT</th>
+                  <td style="font-size: 0.78rem;">
+                    Harvester Poll <code>{{ settingsData.harvester_image_poll_timeout_seconds ?? 7200 }}s</code> ·
+                    Lease <code>{{ settingsData.worker_lease_ttl_seconds ?? 120 }}s</code> ·
+                    Cutover TTL <code>{{ settingsData.cutover_approval_ttl_minutes ?? 240 }}m</code> ·
+                    JWT <code>{{ settingsData.access_token_expire_minutes ?? 480 }}m</code> ·
+                    Backoff <code>[{{ (settingsData.retry_backoff_seconds || [5, 15, 45, 120]).join(', ') }}]s</code>
+                  </td>
+                </tr>
               </tbody>
             </table>
 
@@ -2277,10 +2313,19 @@
                     style="width: 62px; padding: 0.2rem 0.4rem;"
                     @change="recomputePlanDiskTargetSizes"
                   />
+                  <span>실패 시:</span>
+                  <select
+                    v-model="newPlan.shrink_failure_policy"
+                    aria-label="축소 실패 시 정책"
+                    style="width: auto; padding: 0.2rem 0.4rem; font-size: 0.74rem;"
+                  >
+                    <option value="fail_fast">즉시 중단 (권장 — 2TB 등록 차단)</option>
+                    <option value="fallback_original">원본 크기 폴백 (이미지=PVC 일치)</option>
+                  </select>
                 </div>
               </div>
               <div class="pem-upload-hint">
-                {{ newPlan.auto_shrink_threshold_gib || 300 }} GiB 이상 디스크는 스테이징 단계에서 실제 사용량 + {{ newPlan.auto_shrink_headroom_pct || 30 }}% 크기로 NTFS/ext4 파일시스템·파티션·QCOW2 가상 용량을 자동 축소합니다. (원본 서버 무영향 / XFS·축소 불가 구성은 자동 폴백, VM 볼륨 ≤ {{ settingsData.max_vm_volume_gib || 500 }} GiB)
+                {{ newPlan.auto_shrink_threshold_gib || 300 }} GiB 이상 디스크는 스테이징에서 실제 사용량 + {{ newPlan.auto_shrink_headroom_pct || 30 }}% 크기로 2-Tier 오프라인 축소(Tier 1 In-place → Tier 2 신규 타겟 QCOW2 재구성, NTFS/ext4/XFS)를 수행해 QCOW2 가상 크기와 VM PVC를 일치시킵니다. (원본 서버 무영향, VM 볼륨 ≤ {{ settingsData.max_vm_volume_gib || 500 }} GiB)
               </div>
             </div>
           </div>
@@ -2872,6 +2917,189 @@
               <input id="set-win-smb-clear-pass" v-model="settingsForm.clear_windows_smb_password" type="checkbox" />
               <span>저장된 SMB 비밀번호 초기화</span>
             </label>
+          </div>
+        </div>
+
+        <!-- Section: Disk Auto-Shrink Defaults -->
+        <div class="ui-form-row" style="background: var(--subtle-bg, rgba(30, 110, 207, 0.06)); padding: 0.45rem 0.65rem; border-radius: 4px; margin-top: 0.5rem;">
+          <strong style="font-size: 0.8rem;">대용량 디스크 2-Tier 오프라인 자동 축소 기본 정책</strong>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-shrink-enabled" class="ui-form-label">자동 볼륨 축소 기본값</label>
+          <div class="ui-form-control">
+            <select id="set-shrink-enabled" v-model="settingsForm.disk_auto_shrink_enabled">
+              <option :value="true">Enabled (기준 이상 디스크 자동 축소)</option>
+              <option :value="false">Disabled (원본 디스크 크기 유지)</option>
+            </select>
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-shrink-threshold" class="ui-form-label">자동 축소 기준 크기 (GiB)</label>
+          <div class="ui-form-control">
+            <input id="set-shrink-threshold" v-model.number="settingsForm.disk_auto_shrink_threshold_gib" type="number" min="20" max="4096" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-shrink-headroom" class="ui-form-label">실사용량 여유율 (%)</label>
+          <div class="ui-form-control">
+            <input id="set-shrink-headroom" v-model.number="settingsForm.disk_auto_shrink_headroom_pct" type="number" min="10" max="100" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-shrink-drop-rec" class="ui-form-label">후행 Recovery 파티션 정리</label>
+          <div class="ui-form-control">
+            <select id="set-shrink-drop-rec" v-model="settingsForm.disk_auto_shrink_drop_trailing_recovery">
+              <option :value="true">Enabled (스테이징 사본에서 뒤쪽 Recovery/OEM 정리 허용)</option>
+              <option :value="false">Disabled (뒤쪽 Recovery 유지)</option>
+            </select>
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-shrink-fail-policy" class="ui-form-label">축소 실패 시 기본 정책</label>
+          <div class="ui-form-control">
+            <select id="set-shrink-fail-policy" v-model="settingsForm.disk_auto_shrink_failure_policy">
+              <option value="fail_fast">fail_fast (즉시 중단 — 2TB 이미지 등록 차단, 권장)</option>
+              <option value="fallback_original">fallback_original (원본 크기 유지 및 PVC 일치 폴백)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Section: Staging / Conversion / Replication Performance -->
+        <div class="ui-form-row" style="background: var(--subtle-bg, rgba(30, 110, 207, 0.06)); padding: 0.45rem 0.65rem; border-radius: 4px; margin-top: 0.5rem;">
+          <strong style="font-size: 0.8rem;">스테이징 · 변환 · 복제 성능 및 타임아웃 상수</strong>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-qemu-timeout" class="ui-form-label">QCOW2 변환 타임아웃 (초)</label>
+          <div class="ui-form-control">
+            <input id="set-qemu-timeout" v-model.number="settingsForm.qemu_convert_timeout_seconds" type="number" min="300" max="86400" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-staging-ttl" class="ui-form-label">Staging 다운로드 URL TTL (초)</label>
+          <div class="ui-form-control">
+            <input id="set-staging-ttl" v-model.number="settingsForm.staging_download_ttl_seconds" type="number" min="300" max="86400" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-linux-cow" class="ui-form-label">Linux LVM Snapshot COW (GiB)</label>
+          <div class="ui-form-control">
+            <input id="set-linux-cow" v-model.number="settingsForm.linux_snapshot_cow_size_gib" type="number" min="1" max="1024" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-linux-chunk" class="ui-form-label">Linux 복제 Chunk 크기 (Bytes)</label>
+          <div class="ui-form-control">
+            <input id="set-linux-chunk" v-model.number="settingsForm.linux_copy_chunk_bytes" type="number" min="65536" max="67108864" step="65536" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-hash-block" class="ui-form-label">Hash-Delta 블록 크기 (Bytes)</label>
+          <div class="ui-form-control">
+            <input id="set-hash-block" v-model.number="settingsForm.hash_delta_block_size" type="number" min="65536" max="67108864" step="65536" />
+          </div>
+        </div>
+
+        <!-- Section: Windows Capture / Disk2vhd / VirtIO / PowerShell -->
+        <div class="ui-form-row" style="background: var(--subtle-bg, rgba(30, 110, 207, 0.06)); padding: 0.45rem 0.65rem; border-radius: 4px; margin-top: 0.5rem;">
+          <strong style="font-size: 0.8rem;">Windows 캡처 · Disk2vhd · VirtIO · PowerShell 보안</strong>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-win-disk2vhd-path" class="ui-form-label">원본 Disk2vhd 경로</label>
+          <div class="ui-form-control">
+            <input id="set-win-disk2vhd-path" v-model="settingsForm.windows_disk2vhd_path" placeholder="C:\Tools\disk2vhd64.exe" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-win-disk2vhd-cache" class="ui-form-label">Worker Disk2vhd 로컬 캐시</label>
+          <div class="ui-form-control">
+            <input id="set-win-disk2vhd-cache" v-model="settingsForm.windows_disk2vhd_local_cache_path" placeholder="/var/lib/p2v/tools/disk2vhd64.exe" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-win-disk2vhd-url" class="ui-form-label">Disk2vhd 다운로드 URL</label>
+          <div class="ui-form-control">
+            <input id="set-win-disk2vhd-url" v-model="settingsForm.windows_disk2vhd_download_url" placeholder="https://download.sysinternals.com/files/Disk2vhd.zip" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-win-disk2vhd-auto" class="ui-form-label">Disk2vhd 자동 설치 / 임시 정리</label>
+          <div class="ui-form-control" style="display: flex; gap: 1rem; align-items: center;">
+            <label for="set-win-disk2vhd-auto" class="ui-form-check-inline">
+              <input id="set-win-disk2vhd-auto" v-model="settingsForm.windows_disk2vhd_auto_install" type="checkbox" />
+              <span>자동 배포</span>
+            </label>
+            <label for="set-win-cleanup-vhdx" class="ui-form-check-inline">
+              <input id="set-win-cleanup-vhdx" v-model="settingsForm.windows_cleanup_remote_temp_vhdx" type="checkbox" />
+              <span>원격 임시 VHDX 자동 삭제</span>
+            </label>
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-win-temp-dir" class="ui-form-label">Windows 임시 캡처 디렉터리</label>
+          <div class="ui-form-control">
+            <input id="set-win-temp-dir" v-model="settingsForm.windows_temp_capture_dir" placeholder="C:\P2VTemp" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-win-virtio-img" class="ui-form-label">기본 Windows VirtIO 이미지</label>
+          <div class="ui-form-control">
+            <input id="set-win-virtio-img" v-model="settingsForm.windows_virtio_container_disk_image" placeholder="registry.suse.com/suse/vmdp/vmdp:2.5.5" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-win-ps-mode" class="ui-form-label">Windows PowerShell 실행 정책</label>
+          <div class="ui-form-control credential-control">
+            <select id="set-win-ps-mode" v-model="settingsForm.windows_powershell_policy_mode">
+              <option value="strict">strict (조직 정책 및 서명 스크립트 준수 — 기본)</option>
+              <option value="poc_bypass">poc_bypass (이중 승인 시 프로세스 단위 Bypass)</option>
+            </select>
+            <label v-if="settingsForm.windows_powershell_policy_mode === 'poc_bypass'" for="set-win-ps-approved" class="ui-form-check-inline" style="justify-content: flex-start;">
+              <input id="set-win-ps-approved" v-model="settingsForm.windows_powershell_poc_bypass_approved" type="checkbox" />
+              <span>PoC Bypass 보안 승인 확인 (이중 승인)</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Section: Harvester / Worker / Agent / Cutover / JWT -->
+        <div class="ui-form-row" style="background: var(--subtle-bg, rgba(30, 110, 207, 0.06)); padding: 0.45rem 0.65rem; border-radius: 4px; margin-top: 0.5rem;">
+          <strong style="font-size: 0.8rem;">Harvester · Worker · Agent · Cutover · 인증 TTL 설정</strong>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-harv-poll" class="ui-form-label">Harvester 이미지 폴링 타임아웃 (초)</label>
+          <div class="ui-form-control">
+            <input id="set-harv-poll" v-model.number="settingsForm.harvester_image_poll_timeout_seconds" type="number" min="300" max="86400" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-harv-ca" class="ui-form-label">Harvester 내부 CA 인증서 경로</label>
+          <div class="ui-form-control">
+            <input id="set-harv-ca" v-model="settingsForm.harvester_ca_cert_path" placeholder="/etc/ssl/certs/harvester-ca.crt (선택)" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-worker-lease" class="ui-form-label">Worker Lease TTL (초)</label>
+          <div class="ui-form-control">
+            <input id="set-worker-lease" v-model.number="settingsForm.worker_lease_ttl_seconds" type="number" min="30" max="3600" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-agent-port" class="ui-form-label">Agent 기본 gRPC 포트 / 하트비트(초)</label>
+          <div class="ui-form-control" style="display: flex; gap: 0.5rem;">
+            <input id="set-agent-port" v-model.number="settingsForm.agent_grpc_default_port" aria-label="Agent 기본 gRPC 포트" type="number" min="1024" max="65535" style="width: 120px;" />
+            <input id="set-agent-hb" v-model.number="settingsForm.agent_heartbeat_timeout_seconds" aria-label="Agent 하트비트 타임아웃 (초)" type="number" min="15" max="3600" style="width: 120px;" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-cutover-ttl" class="ui-form-label">Cutover 승인 유효시간 / JWT 만료 (분)</label>
+          <div class="ui-form-control" style="display: flex; gap: 0.5rem;">
+            <input id="set-cutover-ttl" v-model.number="settingsForm.cutover_approval_ttl_minutes" aria-label="Cutover 승인 유효시간 (분)" type="number" min="10" max="10080" style="width: 120px;" />
+            <input id="set-jwt-ttl" v-model.number="settingsForm.access_token_expire_minutes" aria-label="JWT 액세스 토큰 만료 (분)" type="number" min="15" max="10080" style="width: 120px;" />
+          </div>
+        </div>
+        <div class="ui-form-row">
+          <label for="set-retry-backoff" class="ui-form-label">재시도 백오프 간격 (초, 쉼표 구분)</label>
+          <div class="ui-form-control">
+            <input id="set-retry-backoff" v-model="settingsForm.retry_backoff_seconds_text" placeholder="5, 15, 45, 120" />
           </div>
         </div>
       </form>
@@ -3657,6 +3885,7 @@ const newPlan = ref({
   auto_shrink_threshold_gib: 300,
   auto_shrink_headroom_pct: 30,
   auto_shrink_drop_trailing_recovery: true,
+  shrink_failure_policy: 'fail_fast',
   idempotency_key: `p2v-plan-${Date.now()}`,
 })
 const planSourceDisks = ref([])
@@ -4176,6 +4405,7 @@ async function refreshAllData() {
     settingsForm.value = {
       ...setRes,
       dns_servers_text: (setRes.dns_servers || ['8.8.8.8', '8.8.4.4']).join(', '),
+      retry_backoff_seconds_text: (setRes.retry_backoff_seconds || [5, 15, 45, 120]).join(', '),
       harvester_api_token: '',
     }
     outboxEvents.value = obxList
@@ -4565,6 +4795,7 @@ async function openEditPlanModal(plan) {
     auto_shrink_threshold_gib: Number(dp.auto_shrink_threshold_gib || 300),
     auto_shrink_headroom_pct: Number(dp.auto_shrink_headroom_pct || 30),
     auto_shrink_drop_trailing_recovery: dp.auto_shrink_drop_trailing_recovery !== false,
+    shrink_failure_policy: dp.shrink_failure_policy || 'fail_fast',
     idempotency_key: `p2v-plan-${Date.now()}`,
   }
   showCreatePlanModal.value = true
@@ -4581,6 +4812,7 @@ function openSettingsModal() {
   settingsForm.value = {
     ...settingsData.value,
     dns_servers_text: (settingsData.value.dns_servers || ['8.8.8.8', '8.8.4.4']).join(', '),
+    retry_backoff_seconds_text: (settingsData.value.retry_backoff_seconds || [5, 15, 45, 120]).join(', '),
     harvester_api_token: '',
     windows_staging_smb_password: '',
     clear_windows_smb_password: false,
@@ -4589,6 +4821,15 @@ function openSettingsModal() {
     harvester_image_import_mode: settingsData.value.harvester_image_import_mode || 'auto',
     max_backup_image_gib: Number(settingsData.value.max_backup_image_gib || 300),
     max_vm_volume_gib: Number(settingsData.value.max_vm_volume_gib || 500),
+    disk_auto_shrink_enabled: settingsData.value.disk_auto_shrink_enabled !== false,
+    disk_auto_shrink_threshold_gib: Number(settingsData.value.disk_auto_shrink_threshold_gib || 300),
+    disk_auto_shrink_headroom_pct: Number(settingsData.value.disk_auto_shrink_headroom_pct || 30),
+    disk_auto_shrink_drop_trailing_recovery: settingsData.value.disk_auto_shrink_drop_trailing_recovery !== false,
+    disk_auto_shrink_failure_policy: settingsData.value.disk_auto_shrink_failure_policy || 'fail_fast',
+    windows_disk2vhd_auto_install: settingsData.value.windows_disk2vhd_auto_install !== false,
+    windows_cleanup_remote_temp_vhdx: settingsData.value.windows_cleanup_remote_temp_vhdx !== false,
+    windows_powershell_policy_mode: settingsData.value.windows_powershell_policy_mode || 'strict',
+    windows_powershell_poc_bypass_approved: Boolean(settingsData.value.windows_powershell_poc_bypass_approved),
   }
   showSettingsModal.value = true
 }
@@ -4639,6 +4880,7 @@ async function submitMigrationPlan() {
         auto_shrink_threshold_gib: Math.max(20, Number(newPlan.value.auto_shrink_threshold_gib || 300)),
         auto_shrink_headroom_pct: Math.max(10, Math.min(100, Number(newPlan.value.auto_shrink_headroom_pct || 30))),
         auto_shrink_drop_trailing_recovery: newPlan.value.auto_shrink_drop_trailing_recovery !== false,
+        shrink_failure_policy: newPlan.value.shrink_failure_policy || 'fail_fast',
         format: 'qcow2',
       },
       consistency_policy: {
@@ -4897,6 +5139,16 @@ async function saveRuntimeSettings() {
         .map(s => s.trim())
         .filter(Boolean)
       delete body.dns_servers_text
+    }
+    if (body.retry_backoff_seconds_text !== undefined) {
+      const parsedBackoff = String(body.retry_backoff_seconds_text)
+        .split(',')
+        .map(s => parseInt(s.trim(), 10))
+        .filter(n => Number.isFinite(n) && n > 0)
+      if (parsedBackoff.length) {
+        body.retry_backoff_seconds = parsedBackoff
+      }
+      delete body.retry_backoff_seconds_text
     }
     delete body.harvester_endpoints
     delete body.harvester_api_url

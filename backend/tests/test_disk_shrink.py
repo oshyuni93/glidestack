@@ -14,6 +14,8 @@ from app.worker.conversion.disk_shrink import (
     _parse_parted_machine_output,
     check_shrink_runtime_available,
     compute_disk_shrink_plan,
+    get_shrink_runtime_diagnostics,
+    rebuild_qcow2_to_target_size,
     shrink_qcow2_image_offline,
 )
 from app.worker.orchestrator import _compute_target_vm_disk_size_gib
@@ -168,7 +170,7 @@ def test_offline_shrink_skips_gracefully_on_xfs():
          patch("app.worker.conversion.disk_shrink._wait_for_partition_node", return_value="/dev/nbd0p1"), \
          patch("app.worker.conversion.disk_shrink.os.path.exists", return_value=True), \
          patch("app.worker.conversion.disk_shrink._run_cmd", side_effect=fake_run):
-        res = shrink_qcow2_image_offline(qcow2_path="/tmp/fake.qcow2", target_gib=170)
+        res = shrink_qcow2_image_offline(qcow2_path="/tmp/fake.qcow2", target_gib=170, allow_tier2_rebuild=False)
 
     assert res.shrunk is False
     assert res.skipped is True
@@ -326,3 +328,117 @@ def test_offline_shrink_ntfs_dirty_flag_and_kpartx_fallback():
         c[0] == "ntfsresize" and c.count("--force") == 2 and "--size" in c
         for c in executed
     )
+
+
+def test_tier2_rebuild_windows_ntfs_2tb_to_169gib_with_wimlib():
+    """When Tier 1 in-place shrink fails (e.g. unmovable NTFS metadata near 1.8TB),
+    Tier 2 rebuilds a fresh 169 GiB QCOW2, sector-copies EFI/MSR boot partitions,
+    and migrates Windows NTFS data via wimlib-imagex.
+    """
+    orig_vsize = 1863 * GIB
+    part_start = 290 * 1024 * 1024
+    part_end = 1860 * GIB
+    parted_win = "\n".join(
+        [
+            "BYT;",
+            f"/dev/nbd0:{orig_vsize}B:unknown:512:512:gpt:Linux NBD:;",
+            "1:1048576B:273678335B:272629760B:fat32:EFI:boot, esp;",
+            "2:273678336B:290455551B:16777216B::MSR:msftres;",
+            f"3:{part_start}B:{part_end}B:{part_end - part_start}B:ntfs:OS:msftdata;",
+        ]
+    )
+    executed = []
+
+    def fake_run(cmd, **kwargs):
+        executed.append(cmd)
+        if cmd[:2] == ["qemu-img", "info"]:
+            return 0, json.dumps({"virtual-size": orig_vsize}), ""
+        if cmd[0] == "parted" and "print" in cmd:
+            return 0, parted_win, ""
+        if cmd[0] == "blkid" and "TYPE" in cmd:
+            return 0, "ntfs\n", ""
+        if cmd[0] == "blkid" and "LABEL" in cmd:
+            return 0, "WindowsOS\n", ""
+        if cmd[0] == "blkid" and "UUID" in cmd:
+            return 0, "ABCD-1234\n", ""
+        if cmd[:2] == ["sgdisk", "-p"]:
+            return 0, "Disk identifier (GUID): 11111111-2222-3333-4444-555555555555\n", ""
+        if cmd[:2] == ["sgdisk", "-i"]:
+            return 0, "Partition GUID code: EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\nPartition unique GUID: AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE\n", ""
+        if cmd[0] == "ntfsresize" and "--info" in cmd:
+            # Simulate unmovable NTFS metadata stuck at 1860 GiB -> forces Tier 1 skip -> Tier 2 rebuild!
+            return 0, f"You might resize at {1859 * GIB} bytes", ""
+        return 0, "", ""
+
+    with patch("app.worker.conversion.disk_shrink.check_shrink_runtime_available", return_value=(True, "ok")), \
+         patch("app.worker.conversion.disk_shrink._find_free_nbd_devices", side_effect=[["/dev/nbd0"], ["/dev/nbd0", "/dev/nbd1"]]), \
+         patch("app.worker.conversion.disk_shrink._wait_for_partition_node", side_effect=lambda dev, n, timeout_s=4.0: f"{dev}p{n}"), \
+         patch("app.worker.conversion.disk_shrink._preclean_ntfs_staging_partition", return_value=[]), \
+         patch("app.worker.conversion.disk_shrink.os.path.exists", return_value=True), \
+         patch("app.worker.conversion.disk_shrink.os.replace") as mock_replace, \
+         patch("app.worker.conversion.disk_shrink.shutil.which", return_value="/usr/bin/mock"), \
+         patch("app.worker.conversion.disk_shrink._run_cmd", side_effect=fake_run), \
+         patch("app.worker.conversion.disk_shrink.time.sleep"):
+        res = shrink_qcow2_image_offline(qcow2_path="/tmp/win2tb.qcow2", target_gib=169)
+
+    assert res.shrunk is True
+    assert res.method == "tier2_rebuild"
+    assert res.final_virtual_bytes == 169 * GIB
+    assert res.filesystem_type == "ntfs"
+    assert mock_replace.called
+    assert any(c[:3] == ["qemu-img", "create", "-f"] and str(169 * GIB) in c for c in executed)
+    assert any(c[:2] == ["wimlib-imagex", "capture"] for c in executed)
+    assert any(c[:2] == ["wimlib-imagex", "apply"] for c in executed)
+    assert any(c[0] == "dd" for c in executed)
+
+
+def test_tier2_rebuild_linux_xfs_2tb_to_169gib():
+    """XFS cannot be shrunk in-place (Tier 1), so Tier 2 automatically rebuilds a 169 GiB QCOW2 with mkfs.xfs + rsync."""
+    orig_vsize = 1863 * GIB
+    parted_xfs = "\n".join(
+        [
+            "BYT;",
+            f"/dev/nbd0:{orig_vsize}B:unknown:512:512:gpt:Linux NBD:;",
+            "1:1048576B:537919487B:536870912B:fat32:EFI:boot, esp;",
+            f"2:537919488B:{orig_vsize - 1048576}B:{orig_vsize - 538968064}B:xfs:root:;",
+        ]
+    )
+    executed = []
+
+    def fake_run(cmd, **kwargs):
+        executed.append(cmd)
+        if cmd[:2] == ["qemu-img", "info"]:
+            return 0, json.dumps({"virtual-size": orig_vsize}), ""
+        if cmd[0] == "parted" and "print" in cmd:
+            return 0, parted_xfs, ""
+        if cmd[0] == "blkid" and "TYPE" in cmd:
+            return 0, "xfs\n", ""
+        if cmd[0] == "blkid" and "UUID" in cmd:
+            return 0, "12345678-1234-1234-1234-1234567890ab\n", ""
+        return 0, "", ""
+
+    with patch("app.worker.conversion.disk_shrink.check_shrink_runtime_available", return_value=(True, "ok")), \
+         patch("app.worker.conversion.disk_shrink._find_free_nbd_devices", side_effect=[["/dev/nbd0"], ["/dev/nbd0", "/dev/nbd1"]]), \
+         patch("app.worker.conversion.disk_shrink._wait_for_partition_node", side_effect=lambda dev, n, timeout_s=4.0: f"{dev}p{n}"), \
+         patch("app.worker.conversion.disk_shrink.os.path.exists", return_value=True), \
+         patch("app.worker.conversion.disk_shrink.os.replace") as mock_replace, \
+         patch("app.worker.conversion.disk_shrink.shutil.which", return_value="/usr/bin/mock"), \
+         patch("app.worker.conversion.disk_shrink._run_cmd", side_effect=fake_run), \
+         patch("app.worker.conversion.disk_shrink.time.sleep"):
+        res = shrink_qcow2_image_offline(qcow2_path="/tmp/xfs2tb.qcow2", target_gib=169)
+
+    assert res.shrunk is True
+    assert res.method == "tier2_rebuild"
+    assert res.final_virtual_bytes == 169 * GIB
+    assert res.filesystem_type == "xfs"
+    assert mock_replace.called
+    assert any(c[0] == "mkfs.xfs" and "-m" in c for c in executed)
+    assert any(c[0] == "rsync" for c in executed)
+
+
+def test_shrink_runtime_diagnostics_structure():
+    diag = get_shrink_runtime_diagnostics()
+    assert "tier1_inplace_ready" in diag
+    assert "tier2_windows_rebuild_ready" in diag
+    assert "tier2_linux_rebuild_ready" in diag
+    assert "tools" in diag and "wimlib-imagex" in diag["tools"]

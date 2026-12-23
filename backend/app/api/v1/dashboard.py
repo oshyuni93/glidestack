@@ -476,10 +476,17 @@ def get_runtime_settings(
         "harvester_api_url": settings.harvester_api_url,
         "harvester_namespace": settings.harvester_namespace,
         "harvester_verify_ssl": settings.harvester_verify_ssl,
+        "harvester_ca_cert_path": settings.harvester_ca_cert_path,
+        "harvester_image_poll_timeout_seconds": settings.harvester_image_poll_timeout_seconds,
         "harvester_token_configured": bool(settings.harvester_api_token),
         "harvester_endpoints": [serialize_infinitystack_endpoint(ep) for ep in endpoints],
         "staging_storage_path": settings.staging_storage_path,
         "staging_base_url": settings.staging_base_url,
+        "staging_download_ttl_seconds": settings.staging_download_ttl_seconds,
+        "qemu_convert_timeout_seconds": settings.qemu_convert_timeout_seconds,
+        "linux_snapshot_cow_size_gib": settings.linux_snapshot_cow_size_gib,
+        "linux_copy_chunk_bytes": settings.linux_copy_chunk_bytes,
+        "worker_lease_ttl_seconds": settings.worker_lease_ttl_seconds,
         "qemu_img_version": get_qemu_img_version(),
         "use_celery_broker": settings.use_celery_broker,
         "rust_engine_enabled": settings.rust_engine_enabled,
@@ -490,18 +497,32 @@ def get_runtime_settings(
         "default_storage_class": settings.default_storage_class,
         "hash_delta_block_size": settings.hash_delta_block_size,
         "cutover_enforce_sod": settings.cutover_enforce_sod,
+        "cutover_approval_ttl_minutes": settings.cutover_approval_ttl_minutes,
+        "access_token_expire_minutes": settings.access_token_expire_minutes,
         "qcow2_compression_enabled": settings.qcow2_compression_enabled,
         "staging_auto_cleanup_intermediates": settings.staging_auto_cleanup_intermediates,
         "harvester_image_import_mode": settings.harvester_image_import_mode,
         "max_backup_image_gib": settings.max_backup_image_gib,
         "max_vm_volume_gib": settings.max_vm_volume_gib,
+        "disk_auto_shrink_enabled": settings.disk_auto_shrink_enabled,
+        "disk_auto_shrink_threshold_gib": settings.disk_auto_shrink_threshold_gib,
+        "disk_auto_shrink_headroom_pct": settings.disk_auto_shrink_headroom_pct,
+        "disk_auto_shrink_drop_trailing_recovery": settings.disk_auto_shrink_drop_trailing_recovery,
+        "disk_auto_shrink_failure_policy": settings.disk_auto_shrink_failure_policy,
+        "windows_disk2vhd_path": settings.windows_disk2vhd_path,
+        "windows_disk2vhd_local_cache_path": settings.windows_disk2vhd_local_cache_path,
+        "windows_disk2vhd_download_url": settings.windows_disk2vhd_download_url,
+        "windows_disk2vhd_auto_install": settings.windows_disk2vhd_auto_install,
+        "windows_cleanup_remote_temp_vhdx": settings.windows_cleanup_remote_temp_vhdx,
+        "windows_temp_capture_dir": settings.windows_temp_capture_dir,
+        "windows_virtio_container_disk_image": settings.windows_virtio_container_disk_image,
         "windows_staging_smb_share": settings.windows_staging_smb_share,
         "windows_staging_smb_local_path": settings.windows_staging_smb_local_path,
         "windows_staging_smb_username": settings.windows_staging_smb_username,
         "windows_staging_smb_password_configured": bool(settings.windows_staging_smb_password),
         "windows_powershell_policy_mode": settings.windows_powershell_policy_mode,
         "windows_powershell_poc_bypass_approved": settings.windows_powershell_poc_bypass_approved,
-        "prd_version": "PRD v1.2 / Detailed Design v1.1",
+        "prd_version": "PRD v1.5 / Detailed Design v1.4",
         "airgapped_mode": True,
     }
 
@@ -575,6 +596,58 @@ def update_runtime_settings(
             updates["windows_powershell_policy_mode"] = ps_mode
     if req.windows_powershell_poc_bypass_approved is not None:
         updates["windows_powershell_poc_bypass_approved"] = bool(req.windows_powershell_poc_bypass_approved)
+    if req.disk_auto_shrink_enabled is not None:
+        updates["disk_auto_shrink_enabled"] = bool(req.disk_auto_shrink_enabled)
+    if req.disk_auto_shrink_threshold_gib is not None:
+        updates["disk_auto_shrink_threshold_gib"] = max(20, min(4096, int(req.disk_auto_shrink_threshold_gib)))
+    if req.disk_auto_shrink_headroom_pct is not None:
+        updates["disk_auto_shrink_headroom_pct"] = max(10, min(100, int(req.disk_auto_shrink_headroom_pct)))
+    if req.disk_auto_shrink_drop_trailing_recovery is not None:
+        updates["disk_auto_shrink_drop_trailing_recovery"] = bool(req.disk_auto_shrink_drop_trailing_recovery)
+    if req.disk_auto_shrink_failure_policy is not None:
+        fp = req.disk_auto_shrink_failure_policy.strip().lower()
+        if fp in ("fail_fast", "fallback_original"):
+            updates["disk_auto_shrink_failure_policy"] = fp
+    if req.staging_download_ttl_seconds is not None:
+        updates["staging_download_ttl_seconds"] = max(300, min(86400, int(req.staging_download_ttl_seconds)))
+    if req.qemu_convert_timeout_seconds is not None:
+        updates["qemu_convert_timeout_seconds"] = max(300, min(86400, int(req.qemu_convert_timeout_seconds)))
+    if req.linux_snapshot_cow_size_gib is not None:
+        updates["linux_snapshot_cow_size_gib"] = max(1, min(1024, int(req.linux_snapshot_cow_size_gib)))
+    if req.linux_copy_chunk_bytes is not None:
+        updates["linux_copy_chunk_bytes"] = max(65536, min(67108864, int(req.linux_copy_chunk_bytes)))
+    if req.hash_delta_block_size is not None:
+        updates["hash_delta_block_size"] = max(65536, min(67108864, int(req.hash_delta_block_size)))
+    if req.worker_lease_ttl_seconds is not None:
+        updates["worker_lease_ttl_seconds"] = max(30, min(3600, int(req.worker_lease_ttl_seconds)))
+    if req.agent_grpc_default_port is not None:
+        updates["agent_grpc_default_port"] = max(1024, min(65535, int(req.agent_grpc_default_port)))
+    if req.harvester_ca_cert_path is not None:
+        updates["harvester_ca_cert_path"] = req.harvester_ca_cert_path.strip()
+    if req.harvester_image_poll_timeout_seconds is not None:
+        updates["harvester_image_poll_timeout_seconds"] = max(300, min(86400, int(req.harvester_image_poll_timeout_seconds)))
+    if req.cutover_approval_ttl_minutes is not None:
+        updates["cutover_approval_ttl_minutes"] = max(10, min(10080, int(req.cutover_approval_ttl_minutes)))
+    if req.access_token_expire_minutes is not None:
+        updates["access_token_expire_minutes"] = max(15, min(10080, int(req.access_token_expire_minutes)))
+    if req.retry_backoff_seconds is not None:
+        parsed_backoff = [max(1, int(x)) for x in req.retry_backoff_seconds if int(x) > 0]
+        if parsed_backoff:
+            updates["retry_backoff_seconds"] = parsed_backoff
+    if req.windows_disk2vhd_path is not None:
+        updates["windows_disk2vhd_path"] = req.windows_disk2vhd_path.strip()
+    if req.windows_disk2vhd_local_cache_path is not None:
+        updates["windows_disk2vhd_local_cache_path"] = req.windows_disk2vhd_local_cache_path.strip()
+    if req.windows_disk2vhd_download_url is not None:
+        updates["windows_disk2vhd_download_url"] = req.windows_disk2vhd_download_url.strip()
+    if req.windows_disk2vhd_auto_install is not None:
+        updates["windows_disk2vhd_auto_install"] = bool(req.windows_disk2vhd_auto_install)
+    if req.windows_cleanup_remote_temp_vhdx is not None:
+        updates["windows_cleanup_remote_temp_vhdx"] = bool(req.windows_cleanup_remote_temp_vhdx)
+    if req.windows_temp_capture_dir is not None:
+        updates["windows_temp_capture_dir"] = req.windows_temp_capture_dir.strip()
+    if req.windows_virtio_container_disk_image is not None:
+        updates["windows_virtio_container_disk_image"] = req.windows_virtio_container_disk_image.strip()
 
     save_runtime_settings_to_db(db, updates, updated_by=user.username)
 

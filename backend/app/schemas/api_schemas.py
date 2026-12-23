@@ -130,6 +130,17 @@ class DiskPolicySchema(BaseModel):
         default=False,
         description="Process one disk at a time (Capture -> Adapt -> Convert -> Register -> Immediate Cleanup) to minimize staging footprint",
     )
+    auto_shrink_enabled: bool = Field(
+        default=True,
+        description="Enable staging-side offline disk shrink (2-Tier: In-place + New Target Disk Rebuild) for disks >= threshold",
+    )
+    auto_shrink_threshold_gib: int = Field(default=300, ge=20, le=4096)
+    auto_shrink_headroom_pct: int = Field(default=30, ge=10, le=100)
+    auto_shrink_drop_trailing_recovery: bool = True
+    shrink_failure_policy: str = Field(
+        default="fail_fast",
+        description="fail_fast (abort conversion if target shrunk virtual-size cannot be achieved) | fallback_original (keep original virtual size and align PVC)",
+    )
     format: str = "qcow2"
 
 
@@ -242,21 +253,45 @@ class RuntimeSettingsUpdateRequest(BaseModel):
     harvester_namespace: Optional[str] = None
     harvester_api_token: Optional[str] = None
     harvester_verify_ssl: Optional[bool] = None
+    harvester_ca_cert_path: Optional[str] = None
+    harvester_image_poll_timeout_seconds: Optional[int] = None
     staging_base_url: Optional[str] = None
+    staging_download_ttl_seconds: Optional[int] = None
+    qemu_convert_timeout_seconds: Optional[int] = None
+    linux_snapshot_cow_size_gib: Optional[int] = None
+    linux_copy_chunk_bytes: Optional[int] = None
+    hash_delta_block_size: Optional[int] = None
     control_plane_base_url: Optional[str] = None
+    agent_grpc_default_port: Optional[int] = None
     agent_mtls_enabled: Optional[bool] = None
     agent_strict_script_allowlist: Optional[bool] = None
     agent_heartbeat_timeout_seconds: Optional[int] = None
+    worker_lease_ttl_seconds: Optional[int] = None
     rust_engine_enabled: Optional[bool] = None
     rust_engine_endpoint: Optional[str] = None
     max_retries: Optional[int] = None
+    retry_backoff_seconds: Optional[List[int]] = None
     default_storage_class: Optional[str] = None
     cutover_enforce_sod: Optional[bool] = None
+    cutover_approval_ttl_minutes: Optional[int] = None
+    access_token_expire_minutes: Optional[int] = None
     qcow2_compression_enabled: Optional[bool] = None
     staging_auto_cleanup_intermediates: Optional[bool] = None
     harvester_image_import_mode: Optional[str] = None
     max_backup_image_gib: Optional[int] = None
     max_vm_volume_gib: Optional[int] = None
+    disk_auto_shrink_enabled: Optional[bool] = None
+    disk_auto_shrink_threshold_gib: Optional[int] = None
+    disk_auto_shrink_headroom_pct: Optional[int] = None
+    disk_auto_shrink_drop_trailing_recovery: Optional[bool] = None
+    disk_auto_shrink_failure_policy: Optional[str] = None
+    windows_disk2vhd_path: Optional[str] = None
+    windows_disk2vhd_local_cache_path: Optional[str] = None
+    windows_disk2vhd_download_url: Optional[str] = None
+    windows_disk2vhd_auto_install: Optional[bool] = None
+    windows_cleanup_remote_temp_vhdx: Optional[bool] = None
+    windows_temp_capture_dir: Optional[str] = None
+    windows_virtio_container_disk_image: Optional[str] = None
     windows_staging_smb_share: Optional[str] = None
     windows_staging_smb_local_path: Optional[str] = None
     windows_staging_smb_username: Optional[str] = None

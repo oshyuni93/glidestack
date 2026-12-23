@@ -19,11 +19,13 @@ Safety guarantees:
 from __future__ import annotations
 
 import glob
+import json
 import math
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, asdict
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -62,6 +64,8 @@ class DiskShrinkResult:
     target_partition: str = ""
     dropped_trailing_partitions: List[int] = None  # type: ignore[assignment]
     duration_ms: int = 0
+    method: str = "none"  # tier1_inplace | tier2_rebuild | none
+    tier1_skip_reason: str = ""
 
     def __post_init__(self) -> None:
         if self.dropped_trailing_partitions is None:
@@ -330,17 +334,105 @@ def _is_trailing_recovery_partition(part: Dict[str, Any]) -> bool:
     return False
 
 
-def _find_free_nbd_device() -> Optional[str]:
+def get_shrink_runtime_diagnostics() -> Dict[str, Any]:
+    """Return structured Tier 1 (In-place) and Tier 2 (Target Rebuild) runtime capability diagnostics."""
+    t1_ok, t1_msg = check_shrink_runtime_available()
+    nbd_roots = [d for d in glob.glob("/dev/nbd[0-9]*") if re.fullmatch(r"/dev/nbd\d+", d)]
+    has_wimlib = shutil.which("wimlib-imagex") is not None
+    has_mkntfs = shutil.which("mkntfs") is not None
+    has_rsync = shutil.which("rsync") is not None
+    has_mkfs_xfs = shutil.which("mkfs.xfs") is not None
+    has_mkfs_ext4 = shutil.which("mkfs.ext4") is not None
+    has_ntfs3g = shutil.which("ntfs-3g") is not None
+    tier2_win_ok = t1_ok and len(nbd_roots) >= 2 and has_mkntfs and (has_wimlib or has_rsync)
+    tier2_lnx_ok = t1_ok and len(nbd_roots) >= 2 and has_rsync and (has_mkfs_ext4 or has_mkfs_xfs)
+    return {
+        "tier1_inplace_ready": t1_ok,
+        "tier1_detail": t1_msg,
+        "tier2_windows_rebuild_ready": tier2_win_ok,
+        "tier2_linux_rebuild_ready": tier2_lnx_ok,
+        "nbd_device_count": len(nbd_roots),
+        "tools": {
+            "qemu-nbd": shutil.which("qemu-nbd") is not None,
+            "ntfsresize": shutil.which("ntfsresize") is not None,
+            "ntfsfix": shutil.which("ntfsfix") is not None,
+            "ntfs-3g": has_ntfs3g,
+            "wimlib-imagex": has_wimlib,
+            "mkntfs": has_mkntfs,
+            "resize2fs": shutil.which("resize2fs") is not None,
+            "mkfs.ext4": has_mkfs_ext4,
+            "mkfs.xfs": has_mkfs_xfs,
+            "rsync": has_rsync,
+            "parted": shutil.which("parted") is not None,
+            "sgdisk": shutil.which("sgdisk") is not None,
+            "kpartx": shutil.which("kpartx") is not None,
+        },
+        "summary": (
+            f"Tier1(In-place)={'OK' if t1_ok else 'UNAVAILABLE'}, "
+            f"Tier2-Win(Rebuild/wimlib)={'OK' if tier2_win_ok else 'UNAVAILABLE'}, "
+            f"Tier2-Linux(Rebuild/XFS+ext4)={'OK' if tier2_lnx_ok else 'UNAVAILABLE'}, "
+            f"NBD={len(nbd_roots)}"
+        ),
+    }
+
+
+def _find_free_nbd_devices(count: int = 1) -> List[str]:
     candidates = sorted(
         [d for d in glob.glob("/dev/nbd[0-9]*") if re.fullmatch(r"/dev/nbd\d+", d)],
         key=lambda x: int(x.replace("/dev/nbd", "")),
     )
+    free: List[str] = []
     for dev in candidates:
         name = os.path.basename(dev)
         pid_file = f"/sys/block/{name}/pid"
         if not os.path.exists(pid_file):
-            return dev
-    return None
+            free.append(dev)
+            if len(free) >= count:
+                break
+    return free
+
+
+def _find_free_nbd_device() -> Optional[str]:
+    found = _find_free_nbd_devices(1)
+    return found[0] if found else None
+
+
+def _preclean_ntfs_staging_partition(part_node: str) -> List[str]:
+    """Remove regenerable Windows swap/hibernation files on the STAGING copy only.
+
+    Windows 10/11 2 TB volumes frequently place `pagefile.sys`, `hiberfil.sys`, or
+    `swapfile.sys` at high LBA offsets, preventing `ntfsresize` from shrinking to `used * 1.30`.
+    """
+    removed: List[str] = []
+    if shutil.which("ntfs-3g") is None or shutil.which("umount") is None:
+        return removed
+    mnt_dir = tempfile.mkdtemp(prefix="p2v-ntfs-clean-")
+    mounted = False
+    try:
+        rc_m, _, _ = _run_cmd(
+            ["ntfs-3g", "-o", "remove_hiberfile,rw", part_node, mnt_dir],
+            timeout=120,
+        )
+        if rc_m != 0:
+            return removed
+        mounted = True
+        targets = {"pagefile.sys", "hiberfil.sys", "swapfile.sys"}
+        for entry in os.listdir(mnt_dir):
+            if entry.lower() in targets:
+                full = os.path.join(mnt_dir, entry)
+                if os.path.isfile(full):
+                    try:
+                        os.remove(full)
+                        removed.append(entry)
+                    except OSError:
+                        pass
+    except Exception:
+        pass
+    finally:
+        if mounted:
+            _run_cmd(["umount", mnt_dir], timeout=60)
+        shutil.rmtree(mnt_dir, ignore_errors=True)
+    return removed
 
 
 def _wait_for_partition_node(nbd_dev: str, part_num: int, timeout_s: float = 10.0) -> Optional[str]:
@@ -357,20 +449,14 @@ def _align_up(val: int, alignment: int) -> int:
     return ((val + alignment - 1) // alignment) * alignment
 
 
-def shrink_qcow2_image_offline(
+def _shrink_qcow2_tier1_inplace(
     *,
     qcow2_path: str,
     target_gib: int,
     drop_trailing_recovery: bool = True,
     progress_callback: Optional[Callable[[int, int, float, str], None]] = None,
 ) -> DiskShrinkResult:
-    """
-    Shrink an uncompressed writable QCOW2 staging image in place via qemu-nbd +
-    ntfsresize / resize2fs + parted + sgdisk + qemu-img resize --shrink.
-
-    Never raises for expected non-shrinkable conditions (XFS, LVM, missing nbd);
-    instead returns DiskShrinkResult(shrunk=False, skipped=True, reason=...).
-    """
+    """Tier 1: Fast in-place shrink via qemu-nbd + ntfsresize/resize2fs + parted + qemu-img resize --shrink."""
     started = time.time()
 
     def _emit(pct: int, sub: str) -> None:
@@ -652,6 +738,23 @@ def shrink_qcow2_image_offline(
         # Compute safe target partition size (leaving 96 MiB for partition cushion + GPT backup)
         desired_part_bytes = max(1 * GIB, target_bytes - target_part["start"] - (96 * MIB))
         safe_min_part_bytes = int(math.ceil(fs_min_bytes * 1.10)) + (1 * GIB)
+
+        # Tier 1 NTFS pre-cleanup: if pagefile.sys / hiberfil.sys / swapfile.sys sits at a high LBA
+        # on a 2 TB Windows disk, remove those regenerable files on the STAGING copy and re-query ntfsresize --info.
+        if fs_type == "ntfs" and safe_min_part_bytes > desired_part_bytes:
+            removed_sys = _preclean_ntfs_staging_partition(target_part_node)
+            if removed_sys:
+                ntfs_flags = ["--force", "--force"] if ntfs_double_force else ["--force"]
+                rc_re, out_re, err_re = _run_cmd(
+                    ["ntfsresize", "--info", *ntfs_flags, "--no-action", target_part_node],
+                    timeout=600,
+                )
+                if rc_re == 0:
+                    new_min = _parse_ntfsresize_min_bytes(out_re + "\n" + err_re)
+                    if new_min and new_min > 0:
+                        fs_min_bytes = new_min
+                        safe_min_part_bytes = int(math.ceil(fs_min_bytes * 1.10)) + (1 * GIB)
+
         final_fs_bytes = _align_up(max(desired_part_bytes, safe_min_part_bytes), 4 * MIB)
 
         if final_fs_bytes >= target_part["size"] - (5 * GIB):
@@ -661,7 +764,7 @@ def shrink_qcow2_image_offline(
                 skipped=True,
                 reason=(
                     f"Safe minimum FS size ({round(safe_min_part_bytes / GIB, 1)} GiB) is too close to "
-                    f"current partition size ({round(target_part['size'] / GIB, 1)} GiB); skipping shrink"
+                    f"current partition size ({round(target_part['size'] / GIB, 1)} GiB); skipping Tier 1 in-place shrink"
                 ),
                 original_virtual_bytes=orig_vsize,
                 final_virtual_bytes=orig_vsize,
@@ -822,4 +925,708 @@ def shrink_qcow2_image_offline(
         target_partition=target_part_node,
         dropped_trailing_partitions=dropped_parts,
         duration_ms=int((time.time() - started) * 1000),
+        method="tier1_inplace",
     )
+
+
+def _parse_gpt_disk_guid(sgdisk_out: str) -> Optional[str]:
+    m = re.search(r"Disk identifier \(GUID\):\s*([0-9A-Fa-f-]+)", sgdisk_out or "")
+    return m.group(1).strip() if m else None
+
+
+def _parse_gpt_part_guids(sgdisk_info_out: str) -> Tuple[Optional[str], Optional[str]]:
+    """Return (partition_type_guid, partition_unique_guid) from `sgdisk -i <num> <dev>`."""
+    m_type = re.search(r"Partition GUID code:\s*([0-9A-Fa-f-]+)", sgdisk_info_out or "")
+    m_uniq = re.search(r"Partition unique GUID:\s*([0-9A-Fa-f-]+)", sgdisk_info_out or "")
+    return (m_type.group(1).strip() if m_type else None, m_uniq.group(1).strip() if m_uniq else None)
+
+
+def _resolve_part_node(nbd_dev: str, part_num: int, used_kpartx: bool) -> Tuple[Optional[str], bool]:
+    """Wait for /dev/nbdXpN or fall back to kpartx /dev/mapper/nbdXpN."""
+    node = _wait_for_partition_node(nbd_dev, part_num, timeout_s=4.0) or f"{nbd_dev}p{part_num}"
+    if os.path.exists(node):
+        return node, used_kpartx
+    if shutil.which("kpartx") is not None:
+        if not used_kpartx:
+            rc_kp, _, _ = _run_cmd(["kpartx", "-av", nbd_dev], timeout=30)
+            if rc_kp == 0:
+                used_kpartx = True
+                time.sleep(0.5)
+        mapper_node = f"/dev/mapper/{os.path.basename(nbd_dev)}p{part_num}"
+        if os.path.exists(mapper_node):
+            return mapper_node, used_kpartx
+    return None, used_kpartx
+
+
+def rebuild_qcow2_to_target_size(
+    *,
+    qcow2_path: str,
+    target_gib: int,
+    progress_callback: Optional[Callable[[int, int, float, str], None]] = None,
+) -> DiskShrinkResult:
+    """
+    Tier 2: New Target Disk Rebuild.
+
+    Creates a brand-new `target_gib` QCOW2 image from scratch, replicates GPT/MBR
+    identifiers and leading boot/EFI/MSR/System Reserved partitions sector-for-sector,
+    and migrates only actual used data of the main OS/data partition via:
+      - Windows NTFS: `wimlib-imagex capture` -> `apply` (preserves 100% NTFS ACLs,
+        reparse points, hardlinks, ADS) or `ntfs-3g` + `rsync` fallback.
+      - Linux ext2/3/4 & XFS: `mkfs.ext4`/`mkfs.xfs` (preserving UUID/Label) + `rsync -aHAX`.
+
+    Solves cases where Tier 1 in-place shrink cannot reach `target_gib` (e.g. XFS,
+    NTFS unmovable metadata near end of a 2 TB disk, or non-droppable trailing partitions).
+    """
+    started = time.time()
+
+    def _emit(pct: int, sub: str) -> None:
+        if progress_callback:
+            try:
+                progress_callback(pct, 100, 0.0, sub)
+            except Exception:
+                pass
+
+    rc_info, out_info, err_info = _run_cmd(["qemu-img", "info", "--output=json", qcow2_path], timeout=60)
+    if rc_info != 0:
+        return DiskShrinkResult(
+            attempted=False,
+            shrunk=False,
+            skipped=True,
+            reason=f"Tier 2 rebuild: qemu-img info failed: {err_info.strip()[:200]}",
+            original_virtual_bytes=0,
+            final_virtual_bytes=0,
+            duration_ms=int((time.time() - started) * 1000),
+        )
+    orig_vsize = int(json.loads(out_info).get("virtual-size", 0))
+    target_bytes = int(target_gib) * GIB
+    if orig_vsize <= 0 or target_bytes >= orig_vsize - (5 * GIB):
+        return DiskShrinkResult(
+            attempted=False,
+            shrunk=False,
+            skipped=True,
+            reason="Tier 2 rebuild: target size is not at least 5 GiB smaller than original virtual size",
+            original_virtual_bytes=orig_vsize,
+            final_virtual_bytes=orig_vsize,
+            duration_ms=int((time.time() - started) * 1000),
+        )
+
+    ok_rt, rt_msg = check_shrink_runtime_available()
+    if not ok_rt:
+        return DiskShrinkResult(
+            attempted=False,
+            shrunk=False,
+            skipped=True,
+            reason=f"Tier 2 rebuild unavailable: {rt_msg}",
+            original_virtual_bytes=orig_vsize,
+            final_virtual_bytes=orig_vsize,
+            duration_ms=int((time.time() - started) * 1000),
+        )
+
+    free_nbds = _find_free_nbd_devices(2)
+    if len(free_nbds) < 2:
+        return DiskShrinkResult(
+            attempted=False,
+            shrunk=False,
+            skipped=True,
+            reason="Tier 2 rebuild requires 2 free /dev/nbd* devices",
+            original_virtual_bytes=orig_vsize,
+            final_virtual_bytes=orig_vsize,
+            duration_ms=int((time.time() - started) * 1000),
+        )
+    src_nbd, dst_nbd = free_nbds[0], free_nbds[1]
+    rebuild_path = f"{qcow2_path}.rebuild.qcow2"
+    tmp_dir = tempfile.mkdtemp(prefix="p2v-rebuild-")
+    src_connected = False
+    dst_connected = False
+    src_kpartx = False
+    dst_kpartx = False
+    src_mnt = ""
+    dst_mnt = ""
+    fs_type = ""
+    target_part_node = ""
+
+    try:
+        _emit(5, "rebuild_create_target_qcow2")
+        rc_cr, _, err_cr = _run_cmd(
+            ["qemu-img", "create", "-f", "qcow2", rebuild_path, str(target_bytes)],
+            timeout=120,
+        )
+        if rc_cr != 0 or not os.path.exists(rebuild_path):
+            return DiskShrinkResult(
+                attempted=True,
+                shrunk=False,
+                skipped=True,
+                reason=f"Tier 2 rebuild: qemu-img create failed: {err_cr.strip()[:200]}",
+                original_virtual_bytes=orig_vsize,
+                final_virtual_bytes=orig_vsize,
+                duration_ms=int((time.time() - started) * 1000),
+            )
+
+        rc_sc, _, err_sc = _run_cmd(
+            ["qemu-nbd", f"--connect={src_nbd}", "--read-only", "--format=qcow2", qcow2_path],
+            timeout=60,
+        )
+        if rc_sc != 0:
+            return DiskShrinkResult(
+                attempted=True,
+                shrunk=False,
+                skipped=True,
+                reason=f"Tier 2 rebuild: source qemu-nbd connect failed: {err_sc.strip()[:200]}",
+                original_virtual_bytes=orig_vsize,
+                final_virtual_bytes=orig_vsize,
+                duration_ms=int((time.time() - started) * 1000),
+            )
+        src_connected = True
+
+        rc_dc, _, err_dc = _run_cmd(
+            ["qemu-nbd", f"--connect={dst_nbd}", "--format=qcow2", rebuild_path],
+            timeout=60,
+        )
+        if rc_dc != 0:
+            return DiskShrinkResult(
+                attempted=True,
+                shrunk=False,
+                skipped=True,
+                reason=f"Tier 2 rebuild: target qemu-nbd connect failed: {err_dc.strip()[:200]}",
+                original_virtual_bytes=orig_vsize,
+                final_virtual_bytes=orig_vsize,
+                duration_ms=int((time.time() - started) * 1000),
+            )
+        dst_connected = True
+
+        _run_cmd(["partprobe", src_nbd], timeout=30)
+        if shutil.which("partx") is not None:
+            _run_cmd(["partx", "-u", src_nbd], timeout=30)
+        time.sleep(0.5)
+
+        rc_p, out_p, err_p = _run_cmd(["parted", "-s", "-m", src_nbd, "unit", "B", "print"], timeout=60)
+        if rc_p != 0:
+            return DiskShrinkResult(
+                attempted=True,
+                shrunk=False,
+                skipped=True,
+                reason=f"Tier 2 rebuild: parted inspect failed: {err_p.strip()[:200]}",
+                original_virtual_bytes=orig_vsize,
+                final_virtual_bytes=orig_vsize,
+                duration_ms=int((time.time() - started) * 1000),
+            )
+        table_type, _, partitions = _parse_parted_machine_output(out_p)
+        if table_type not in ("gpt", "msdos") or not partitions:
+            return DiskShrinkResult(
+                attempted=True,
+                shrunk=False,
+                skipped=True,
+                reason=f"Tier 2 rebuild: unsupported partition table '{table_type}'",
+                original_virtual_bytes=orig_vsize,
+                final_virtual_bytes=orig_vsize,
+                duration_ms=int((time.time() - started) * 1000),
+            )
+
+        partitions_sorted = sorted(partitions, key=lambda p: p["start"])
+        main_part = max(partitions_sorted, key=lambda p: p["size"])
+        leading_parts = [p for p in partitions_sorted if p["end"] < main_part["start"]]
+
+        src_main_node, src_kpartx = _resolve_part_node(src_nbd, main_part["number"], src_kpartx)
+        if not src_main_node:
+            return DiskShrinkResult(
+                attempted=True,
+                shrunk=False,
+                skipped=True,
+                reason=f"Tier 2 rebuild: source partition node for part {main_part['number']} did not appear",
+                original_virtual_bytes=orig_vsize,
+                final_virtual_bytes=orig_vsize,
+                duration_ms=int((time.time() - started) * 1000),
+            )
+        target_part_node = src_main_node
+
+        rc_blk, out_blk, _ = _run_cmd(["blkid", "-o", "value", "-s", "TYPE", src_main_node], timeout=30)
+        fs_type = (out_blk.strip() if rc_blk == 0 else main_part.get("fs") or "").lower()
+        if fs_type not in ("ntfs", "ext4", "ext3", "ext2", "xfs"):
+            return DiskShrinkResult(
+                attempted=True,
+                shrunk=False,
+                skipped=True,
+                reason=f"Tier 2 rebuild: filesystem '{fs_type or 'unknown'}' is not supported for target disk rebuild",
+                original_virtual_bytes=orig_vsize,
+                final_virtual_bytes=orig_vsize,
+                filesystem_type=fs_type,
+                target_partition=src_main_node,
+                duration_ms=int((time.time() - started) * 1000),
+            )
+
+        # Verify leading partitions + minimum space fit inside target_bytes
+        leading_end = max((p["end"] for p in leading_parts), default=1 * MIB)
+        main_start = _align_up(leading_end + 1, 1 * MIB)
+        main_end = target_bytes - (32 * MIB)
+        if main_end <= main_start + (4 * GIB):
+            return DiskShrinkResult(
+                attempted=True,
+                shrunk=False,
+                skipped=True,
+                reason=f"Tier 2 rebuild: target size ({target_gib} GiB) is too small for boot partitions + OS volume",
+                original_virtual_bytes=orig_vsize,
+                final_virtual_bytes=orig_vsize,
+                filesystem_type=fs_type,
+                target_partition=src_main_node,
+                duration_ms=int((time.time() - started) * 1000),
+            )
+
+        # 1. Initialize partition table on dst_nbd preserving disk GUID (GPT)
+        _emit(15, "rebuild_partition_table")
+        rc_mk, _, err_mk = _run_cmd(["parted", "-s", dst_nbd, "mklabel", table_type], timeout=60)
+        if rc_mk != 0:
+            return DiskShrinkResult(
+                attempted=True,
+                shrunk=False,
+                skipped=True,
+                reason=f"Tier 2 rebuild: parted mklabel {table_type} failed: {err_mk.strip()[:200]}",
+                original_virtual_bytes=orig_vsize,
+                final_virtual_bytes=orig_vsize,
+                filesystem_type=fs_type,
+                target_partition=src_main_node,
+                duration_ms=int((time.time() - started) * 1000),
+            )
+
+        if table_type == "gpt" and shutil.which("sgdisk") is not None:
+            rc_sgp, out_sgp, _ = _run_cmd(["sgdisk", "-p", src_nbd], timeout=30)
+            if rc_sgp == 0:
+                disk_guid = _parse_gpt_disk_guid(out_sgp)
+                if disk_guid:
+                    _run_cmd(["sgdisk", "-U", disk_guid, dst_nbd], timeout=30)
+
+        # 2. Re-create leading boot/EFI/MSR/System Reserved partitions & main partition
+        part_map: List[Tuple[Dict[str, Any], int]] = []
+        dst_part_idx = 0
+        for lp in leading_parts:
+            dst_part_idx += 1
+            rc_lp, _, err_lp = _run_cmd(
+                [
+                    "parted", "-s", dst_nbd, "unit", "B", "mkpart",
+                    (lp["name"] or "primary") if table_type == "gpt" else "primary",
+                    f"{lp['start']}B", f"{lp['end']}B",
+                ],
+                timeout=60,
+            )
+            if rc_lp != 0:
+                return DiskShrinkResult(
+                    attempted=True,
+                    shrunk=False,
+                    skipped=True,
+                    reason=f"Tier 2 rebuild: failed to recreate boot partition {lp['number']}: {err_lp.strip()[:200]}",
+                    original_virtual_bytes=orig_vsize,
+                    final_virtual_bytes=orig_vsize,
+                    filesystem_type=fs_type,
+                    target_partition=src_main_node,
+                    duration_ms=int((time.time() - started) * 1000),
+                )
+            for fl in lp.get("flags") or []:
+                if fl in ("boot", "esp", "msftres", "msftdata", "bios_grub"):
+                    _run_cmd(["parted", "-s", dst_nbd, "set", str(dst_part_idx), fl, "on"], timeout=30)
+            if table_type == "gpt" and shutil.which("sgdisk") is not None:
+                rc_sgi, out_sgi, _ = _run_cmd(["sgdisk", "-i", str(lp["number"]), src_nbd], timeout=30)
+                if rc_sgi == 0:
+                    t_guid, u_guid = _parse_gpt_part_guids(out_sgi)
+                    if t_guid:
+                        _run_cmd(["sgdisk", f"-t={dst_part_idx}:{t_guid}", dst_nbd], timeout=30)
+                    if u_guid:
+                        _run_cmd(["sgdisk", f"-u={dst_part_idx}:{u_guid}", dst_nbd], timeout=30)
+            part_map.append((lp, dst_part_idx))
+
+        # Main OS/data partition
+        dst_main_idx = dst_part_idx + 1
+        rc_mp, _, err_mp = _run_cmd(
+            [
+                "parted", "-s", dst_nbd, "unit", "B", "mkpart",
+                (main_part["name"] or "primary") if table_type == "gpt" else "primary",
+                f"{main_start}B", f"{main_end}B",
+            ],
+            timeout=60,
+        )
+        if rc_mp != 0:
+            return DiskShrinkResult(
+                attempted=True,
+                shrunk=False,
+                skipped=True,
+                reason=f"Tier 2 rebuild: failed to create target main partition: {err_mp.strip()[:200]}",
+                original_virtual_bytes=orig_vsize,
+                final_virtual_bytes=orig_vsize,
+                filesystem_type=fs_type,
+                target_partition=src_main_node,
+                duration_ms=int((time.time() - started) * 1000),
+            )
+        for fl in main_part.get("flags") or []:
+            if fl in ("boot", "msftdata"):
+                _run_cmd(["parted", "-s", dst_nbd, "set", str(dst_main_idx), fl, "on"], timeout=30)
+        if table_type == "gpt" and shutil.which("sgdisk") is not None:
+            rc_sgm, out_sgm, _ = _run_cmd(["sgdisk", "-i", str(main_part["number"]), src_nbd], timeout=30)
+            if rc_sgm == 0:
+                t_guid, u_guid = _parse_gpt_part_guids(out_sgm)
+                if t_guid:
+                    _run_cmd(["sgdisk", f"-t={dst_main_idx}:{t_guid}", dst_nbd], timeout=30)
+                if u_guid:
+                    _run_cmd(["sgdisk", f"-u={dst_main_idx}:{u_guid}", dst_nbd], timeout=30)
+
+        _run_cmd(["partprobe", dst_nbd], timeout=30)
+        if shutil.which("partx") is not None:
+            _run_cmd(["partx", "-u", dst_nbd], timeout=30)
+        time.sleep(0.5)
+
+        # 3. Copy leading boot/EFI/MSR/System Reserved partitions sector-for-sector
+        _emit(28, "rebuild_copy_boot_partitions")
+        for lp, dst_idx in part_map:
+            src_lp_node, src_kpartx = _resolve_part_node(src_nbd, lp["number"], src_kpartx)
+            dst_lp_node, dst_kpartx = _resolve_part_node(dst_nbd, dst_idx, dst_kpartx)
+            if not src_lp_node or not dst_lp_node:
+                return DiskShrinkResult(
+                    attempted=True,
+                    shrunk=False,
+                    skipped=True,
+                    reason=f"Tier 2 rebuild: boot partition device nodes unavailable ({lp['number']} -> {dst_idx})",
+                    original_virtual_bytes=orig_vsize,
+                    final_virtual_bytes=orig_vsize,
+                    filesystem_type=fs_type,
+                    target_partition=src_main_node,
+                    duration_ms=int((time.time() - started) * 1000),
+                )
+            rc_dd, _, err_dd = _run_cmd(
+                ["dd", f"if={src_lp_node}", f"of={dst_lp_node}", "bs=4M", "status=none"],
+                timeout=600,
+            )
+            if rc_dd != 0:
+                return DiskShrinkResult(
+                    attempted=True,
+                    shrunk=False,
+                    skipped=True,
+                    reason=f"Tier 2 rebuild: dd boot partition {lp['number']} failed: {err_dd.strip()[:200]}",
+                    original_virtual_bytes=orig_vsize,
+                    final_virtual_bytes=orig_vsize,
+                    filesystem_type=fs_type,
+                    target_partition=src_main_node,
+                    duration_ms=int((time.time() - started) * 1000),
+                )
+
+        # 4. Format & migrate main OS/data partition
+        dst_main_node, dst_kpartx = _resolve_part_node(dst_nbd, dst_main_idx, dst_kpartx)
+        if not dst_main_node:
+            return DiskShrinkResult(
+                attempted=True,
+                shrunk=False,
+                skipped=True,
+                reason=f"Tier 2 rebuild: target main partition node {dst_main_idx} did not appear",
+                original_virtual_bytes=orig_vsize,
+                final_virtual_bytes=orig_vsize,
+                filesystem_type=fs_type,
+                target_partition=src_main_node,
+                duration_ms=int((time.time() - started) * 1000),
+            )
+
+        rc_lbl, out_lbl, _ = _run_cmd(["blkid", "-o", "value", "-s", "LABEL", src_main_node], timeout=30)
+        vol_label = out_lbl.strip() if rc_lbl == 0 else ""
+        rc_uid, out_uid, _ = _run_cmd(["blkid", "-o", "value", "-s", "UUID", src_main_node], timeout=30)
+        vol_uuid = out_uid.strip() if rc_uid == 0 else ""
+
+        _emit(42, f"rebuild_migrate_{fs_type}")
+        if fs_type == "ntfs":
+            if shutil.which("mkntfs") is None:
+                return DiskShrinkResult(
+                    attempted=True,
+                    shrunk=False,
+                    skipped=True,
+                    reason="Tier 2 rebuild: mkntfs binary not installed in worker container",
+                    original_virtual_bytes=orig_vsize,
+                    final_virtual_bytes=orig_vsize,
+                    filesystem_type=fs_type,
+                    target_partition=src_main_node,
+                    duration_ms=int((time.time() - started) * 1000),
+                )
+            mkntfs_cmd = ["mkntfs", "-f", "-Q"]
+            if vol_label:
+                mkntfs_cmd += ["-L", vol_label]
+            mkntfs_cmd.append(dst_main_node)
+            rc_fmt, _, err_fmt = _run_cmd(mkntfs_cmd, timeout=300)
+            if rc_fmt != 0:
+                return DiskShrinkResult(
+                    attempted=True,
+                    shrunk=False,
+                    skipped=True,
+                    reason=f"Tier 2 rebuild: mkntfs failed: {err_fmt.strip()[:200]}",
+                    original_virtual_bytes=orig_vsize,
+                    final_virtual_bytes=orig_vsize,
+                    filesystem_type=fs_type,
+                    target_partition=src_main_node,
+                    duration_ms=int((time.time() - started) * 1000),
+                )
+
+            if shutil.which("wimlib-imagex") is not None:
+                # Native NTFS block-to-WIM-to-NTFS transfer preserving 100% Windows ACLs, Reparse Points & ADS
+                wim_path = os.path.join(tmp_dir, "os_volume.wim")
+                rc_cap, out_cap, err_cap = _run_cmd(
+                    ["wimlib-imagex", "capture", src_main_node, wim_path, "GlideStackOS", "--compress=none"],
+                    timeout=7200,
+                )
+                if rc_cap != 0:
+                    return DiskShrinkResult(
+                        attempted=True,
+                        shrunk=False,
+                        skipped=True,
+                        reason=f"Tier 2 rebuild: wimlib-imagex capture failed (rc={rc_cap}): {(err_cap or out_cap).strip()[:240]}",
+                        original_virtual_bytes=orig_vsize,
+                        final_virtual_bytes=orig_vsize,
+                        filesystem_type=fs_type,
+                        target_partition=src_main_node,
+                        duration_ms=int((time.time() - started) * 1000),
+                    )
+                _emit(72, "rebuild_apply_ntfs_wim")
+                rc_app, out_app, err_app = _run_cmd(
+                    ["wimlib-imagex", "apply", wim_path, "1", dst_main_node],
+                    timeout=7200,
+                )
+                if rc_app != 0:
+                    return DiskShrinkResult(
+                        attempted=True,
+                        shrunk=False,
+                        skipped=True,
+                        reason=f"Tier 2 rebuild: wimlib-imagex apply failed (rc={rc_app}): {(err_app or out_app).strip()[:240]}",
+                        original_virtual_bytes=orig_vsize,
+                        final_virtual_bytes=orig_vsize,
+                        filesystem_type=fs_type,
+                        target_partition=src_main_node,
+                        duration_ms=int((time.time() - started) * 1000),
+                    )
+            elif shutil.which("ntfs-3g") is not None and shutil.which("rsync") is not None:
+                src_mnt = os.path.join(tmp_dir, "src_mnt")
+                dst_mnt = os.path.join(tmp_dir, "dst_mnt")
+                os.makedirs(src_mnt, exist_ok=True)
+                os.makedirs(dst_mnt, exist_ok=True)
+                rc_ms, _, err_ms = _run_cmd(["ntfs-3g", "-o", "ro", src_main_node, src_mnt], timeout=120)
+                rc_md, _, err_md = _run_cmd(["ntfs-3g", "-o", "rw", dst_main_node, dst_mnt], timeout=120)
+                if rc_ms != 0 or rc_md != 0:
+                    return DiskShrinkResult(
+                        attempted=True,
+                        shrunk=False,
+                        skipped=True,
+                        reason=f"Tier 2 rebuild: ntfs-3g mount failed: {(err_ms or err_md).strip()[:200]}",
+                        original_virtual_bytes=orig_vsize,
+                        final_virtual_bytes=orig_vsize,
+                        filesystem_type=fs_type,
+                        target_partition=src_main_node,
+                        duration_ms=int((time.time() - started) * 1000),
+                    )
+                rc_rs, out_rs, err_rs = _run_cmd(
+                    [
+                        "rsync", "-aHAX", "--numeric-ids",
+                        "--exclude=/pagefile.sys", "--exclude=/hiberfil.sys", "--exclude=/swapfile.sys",
+                        f"{src_mnt}/", f"{dst_mnt}/",
+                    ],
+                    timeout=7200,
+                )
+                if rc_rs not in (0, 23, 24):
+                    return DiskShrinkResult(
+                        attempted=True,
+                        shrunk=False,
+                        skipped=True,
+                        reason=f"Tier 2 rebuild: NTFS rsync failed (rc={rc_rs}): {(err_rs or out_rs).strip()[:240]}",
+                        original_virtual_bytes=orig_vsize,
+                        final_virtual_bytes=orig_vsize,
+                        filesystem_type=fs_type,
+                        target_partition=src_main_node,
+                        duration_ms=int((time.time() - started) * 1000),
+                    )
+            else:
+                return DiskShrinkResult(
+                    attempted=True,
+                    shrunk=False,
+                    skipped=True,
+                    reason="Tier 2 rebuild: neither wimlib-imagex nor ntfs-3g+rsync is installed in worker container",
+                    original_virtual_bytes=orig_vsize,
+                    final_virtual_bytes=orig_vsize,
+                    filesystem_type=fs_type,
+                    target_partition=src_main_node,
+                    duration_ms=int((time.time() - started) * 1000),
+                )
+        else:
+            # Linux ext2/3/4 & XFS rebuild preserving original UUID and Label
+            if shutil.which("rsync") is None:
+                return DiskShrinkResult(
+                    attempted=True,
+                    shrunk=False,
+                    skipped=True,
+                    reason="Tier 2 rebuild: rsync not installed in worker container",
+                    original_virtual_bytes=orig_vsize,
+                    final_virtual_bytes=orig_vsize,
+                    filesystem_type=fs_type,
+                    target_partition=src_main_node,
+                    duration_ms=int((time.time() - started) * 1000),
+                )
+            if fs_type == "xfs":
+                if shutil.which("mkfs.xfs") is None:
+                    return DiskShrinkResult(
+                        attempted=True,
+                        shrunk=False,
+                        skipped=True,
+                        reason="Tier 2 rebuild: mkfs.xfs not installed in worker container",
+                        original_virtual_bytes=orig_vsize,
+                        final_virtual_bytes=orig_vsize,
+                        filesystem_type=fs_type,
+                        target_partition=src_main_node,
+                        duration_ms=int((time.time() - started) * 1000),
+                    )
+                fmt_cmd = ["mkfs.xfs", "-f"]
+                if vol_uuid:
+                    fmt_cmd += ["-m", f"uuid={vol_uuid}"]
+                if vol_label:
+                    fmt_cmd += ["-L", vol_label[:12]]
+                fmt_cmd.append(dst_main_node)
+            else:
+                mkfs_bin = f"mkfs.{fs_type}"
+                if shutil.which(mkfs_bin) is None:
+                    mkfs_bin = "mkfs.ext4"
+                fmt_cmd = [mkfs_bin, "-F"]
+                if vol_uuid:
+                    fmt_cmd += ["-U", vol_uuid]
+                if vol_label:
+                    fmt_cmd += ["-L", vol_label[:16]]
+                fmt_cmd.append(dst_main_node)
+
+            rc_fmt, _, err_fmt = _run_cmd(fmt_cmd, timeout=300)
+            if rc_fmt != 0:
+                return DiskShrinkResult(
+                    attempted=True,
+                    shrunk=False,
+                    skipped=True,
+                    reason=f"Tier 2 rebuild: {fmt_cmd[0]} failed: {err_fmt.strip()[:200]}",
+                    original_virtual_bytes=orig_vsize,
+                    final_virtual_bytes=orig_vsize,
+                    filesystem_type=fs_type,
+                    target_partition=src_main_node,
+                    duration_ms=int((time.time() - started) * 1000),
+                )
+            src_mnt = os.path.join(tmp_dir, "src_mnt")
+            dst_mnt = os.path.join(tmp_dir, "dst_mnt")
+            os.makedirs(src_mnt, exist_ok=True)
+            os.makedirs(dst_mnt, exist_ok=True)
+            src_mount_opts = "ro,nouuid" if fs_type == "xfs" else "ro"
+            rc_ms, _, err_ms = _run_cmd(["mount", "-o", src_mount_opts, src_main_node, src_mnt], timeout=120)
+            rc_md, _, err_md = _run_cmd(["mount", dst_main_node, dst_mnt], timeout=120)
+            if rc_ms != 0 or rc_md != 0:
+                return DiskShrinkResult(
+                    attempted=True,
+                    shrunk=False,
+                    skipped=True,
+                    reason=f"Tier 2 rebuild: Linux mount failed: {(err_ms or err_md).strip()[:200]}",
+                    original_virtual_bytes=orig_vsize,
+                    final_virtual_bytes=orig_vsize,
+                    filesystem_type=fs_type,
+                    target_partition=src_main_node,
+                    duration_ms=int((time.time() - started) * 1000),
+                )
+            rc_rs, out_rs, err_rs = _run_cmd(
+                ["rsync", "-aHAX", "--numeric-ids", "--one-file-system", f"{src_mnt}/", f"{dst_mnt}/"],
+                timeout=7200,
+            )
+            if rc_rs not in (0, 23, 24):
+                return DiskShrinkResult(
+                    attempted=True,
+                    shrunk=False,
+                    skipped=True,
+                    reason=f"Tier 2 rebuild: Linux rsync failed (rc={rc_rs}): {(err_rs or out_rs).strip()[:240]}",
+                    original_virtual_bytes=orig_vsize,
+                    final_virtual_bytes=orig_vsize,
+                    filesystem_type=fs_type,
+                    target_partition=src_main_node,
+                    duration_ms=int((time.time() - started) * 1000),
+                )
+
+    finally:
+        if dst_mnt:
+            _run_cmd(["umount", dst_mnt], timeout=60)
+        if src_mnt:
+            _run_cmd(["umount", src_mnt], timeout=60)
+        if dst_kpartx and shutil.which("kpartx") is not None:
+            _run_cmd(["kpartx", "-d", dst_nbd], timeout=30)
+        if src_kpartx and shutil.which("kpartx") is not None:
+            _run_cmd(["kpartx", "-d", src_nbd], timeout=30)
+        if dst_connected:
+            _run_cmd(["qemu-nbd", f"--disconnect={dst_nbd}"], timeout=60)
+        if src_connected:
+            _run_cmd(["qemu-nbd", f"--disconnect={src_nbd}"], timeout=60)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        time.sleep(0.5)
+
+    # Verify rebuilt QCOW2 integrity and replace target image atomically
+    _emit(92, "rebuild_verify_qcow2")
+    rc_chk, out_chk, err_chk = _run_cmd(["qemu-img", "check", "--output=json", rebuild_path], timeout=300)
+    if rc_chk != 0:
+        try:
+            os.remove(rebuild_path)
+        except OSError:
+            pass
+        return DiskShrinkResult(
+            attempted=True,
+            shrunk=False,
+            skipped=True,
+            reason=f"Tier 2 rebuild: qemu-img check failed: {(err_chk or out_chk).strip()[:200]}",
+            original_virtual_bytes=orig_vsize,
+            final_virtual_bytes=orig_vsize,
+            filesystem_type=fs_type,
+            target_partition=target_part_node,
+            duration_ms=int((time.time() - started) * 1000),
+        )
+
+    os.replace(rebuild_path, qcow2_path)
+    _emit(100, "rebuild_completed")
+    return DiskShrinkResult(
+        attempted=True,
+        shrunk=True,
+        skipped=False,
+        reason="ok (Tier 2 target disk rebuild)",
+        original_virtual_bytes=orig_vsize,
+        final_virtual_bytes=target_bytes,
+        filesystem_type=fs_type,
+        target_partition=target_part_node,
+        duration_ms=int((time.time() - started) * 1000),
+        method="tier2_rebuild",
+    )
+
+
+def shrink_qcow2_image_offline(
+    *,
+    qcow2_path: str,
+    target_gib: int,
+    drop_trailing_recovery: bool = True,
+    allow_tier2_rebuild: bool = True,
+    progress_callback: Optional[Callable[[int, int, float, str], None]] = None,
+) -> DiskShrinkResult:
+    """
+    2-Tier Offline Disk Shrink Orchestrator:
+      - Tier 1: Fast in-place shrink (NTFS pre-clean + ntfsresize/resize2fs + parted + qemu-img resize --shrink).
+      - Tier 2 (automatic fallback): New Target Disk Rebuild (creates a fresh `target_gib` QCOW2,
+        copies boot/EFI partitions sector-for-sector, migrates actual data via wimlib-imagex / rsync).
+        Handles XFS, NTFS unmovable metadata near end of 2 TB disks, and complex trailing partitions.
+    """
+    t1 = _shrink_qcow2_tier1_inplace(
+        qcow2_path=qcow2_path,
+        target_gib=target_gib,
+        drop_trailing_recovery=drop_trailing_recovery,
+        progress_callback=progress_callback,
+    )
+    if t1.shrunk:
+        return t1
+
+    if not allow_tier2_rebuild:
+        return t1
+
+    # Only invoke Tier 2 when Tier 1 was skipped/unable to shrink the image
+    t2 = rebuild_qcow2_to_target_size(
+        qcow2_path=qcow2_path,
+        target_gib=target_gib,
+        progress_callback=progress_callback,
+    )
+    if t2.shrunk:
+        t2.tier1_skip_reason = t1.reason
+        return t2
+
+    # Both Tier 1 and Tier 2 failed/skipped -> surface combined diagnostic reason
+    t1.tier1_skip_reason = t1.reason
+    t1.reason = f"Tier 1 skipped ({t1.reason}); Tier 2 rebuild skipped ({t2.reason})"
+    return t1

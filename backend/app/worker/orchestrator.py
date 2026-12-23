@@ -1606,6 +1606,13 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
                         settings.disk_auto_shrink_drop_trailing_recovery,
                     )
                 )
+                shrink_fail_policy = str(
+                    (plan.disk_policy or {}).get(
+                        "shrink_failure_policy",
+                        settings.disk_auto_shrink_failure_policy,
+                    )
+                    or "fail_fast"
+                ).strip().lower()
                 conv_res = convert_image_to_qcow2(
                     source_image_path=work_path,
                     target_qcow2_path=qcow2_path,
@@ -1617,6 +1624,7 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
                     compress=settings.qcow2_compression_enabled,
                     shrink_target_gib=(shrink_plan.target_gib if shrink_plan.should_shrink else None),
                     shrink_drop_trailing_recovery=drop_recovery,
+                    shrink_failure_policy=shrink_fail_policy,
                 )
                 sr_info = conv_res.get("shrink_result")
                 if sr_info:
@@ -1630,7 +1638,7 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
                         event_code="DISK_SHRINK_COMPLETED" if sr_info.get("shrunk") else "DISK_SHRINK_SKIPPED",
                         level="INFO" if sr_info.get("shrunk") else "WARN",
                         message=(
-                            f"Offline disk shrink succeeded for {dsk.device} ({sr_info.get('filesystem_type')}): "
+                            f"Offline disk shrink succeeded [{sr_info.get('method') or 'tier1_inplace'}] for {dsk.device} ({sr_info.get('filesystem_type')}): "
                             f"{round((sr_info.get('original_virtual_bytes') or 0) / (1024 ** 3), 1)} GiB -> "
                             f"{round((sr_info.get('final_virtual_bytes') or 0) / (1024 ** 3), 1)} GiB "
                             f"(target={shrink_plan.target_gib} GiB, dropped_recovery={sr_info.get('dropped_trailing_partitions') or []})."
@@ -2400,6 +2408,13 @@ def execute_cutover_pipeline(
                             settings.disk_auto_shrink_drop_trailing_recovery,
                         )
                     )
+                    final_shrink_fail_policy = str(
+                        ((plan.disk_policy if plan else None) or {}).get(
+                            "shrink_failure_policy",
+                            settings.disk_auto_shrink_failure_policy,
+                        )
+                        or "fail_fast"
+                    ).strip().lower()
                     conv_res = convert_image_to_qcow2(
                         source_image_path=work_path,
                         target_qcow2_path=qcow2_path,
@@ -2415,6 +2430,7 @@ def execute_cutover_pipeline(
                             else None
                         ),
                         shrink_drop_trailing_recovery=final_drop_recovery,
+                        shrink_failure_policy=final_shrink_fail_policy,
                     )
                     if settings.staging_auto_cleanup_intermediates and work_path and os.path.exists(work_path):
                         try:

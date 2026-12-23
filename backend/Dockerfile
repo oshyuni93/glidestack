@@ -12,6 +12,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     util-linux \
     kmod \
     kpartx \
+    wimtools \
+    xfsprogs \
+    xfsdump \
+    dosfstools \
+    rsync \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

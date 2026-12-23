@@ -130,6 +130,7 @@ def convert_image_to_qcow2(
     compress: Optional[bool] = None,
     shrink_target_gib: Optional[int] = None,
     shrink_drop_trailing_recovery: bool = True,
+    shrink_failure_policy: str = "fail_fast",
 ) -> Dict[str, Any]:
     """
     PRD v1.1 & Detailed Design v1.1 Section 11:
@@ -289,27 +290,36 @@ def convert_image_to_qcow2(
                     )
             qemu_check_detail = "PASSED (qemu-img check + compare identical)"
 
-            # Optional staging-side offline shrink (NTFS / ext2-4) on the verified writable QCOW2
+            # Optional staging-side 2-Tier offline shrink (Tier 1 in-place -> Tier 2 target disk rebuild)
             if want_shrink:
+                strict_policy = (shrink_failure_policy or "fail_fast").strip().lower() == "fail_fast"
                 if not shrink_runtime_ok:
                     shrink_result_dict = {
                         "attempted": False,
                         "shrunk": False,
                         "skipped": True,
+                        "method": "none",
                         "reason": shrink_runtime_msg,
                         "original_virtual_bytes": verified_virtual_size,
                         "final_virtual_bytes": verified_virtual_size,
                     }
+                    if strict_policy and settings.execution_mode == "production":
+                        raise RuntimeError(
+                            f"DISK_SHRINK_FAILED_STRICT: 목표 가상 크기({shrink_target_gib} GiB) 축소에 실패했습니다 "
+                            f"(원본 {round(verified_virtual_size / (1024 ** 3), 1)} GiB). 사유: {shrink_runtime_msg}. "
+                            f"호스트 NBD 모듈(modprobe nbd max_part=16) 및 워커 재빌드를 확인하거나 Plan의 축소 실패 정책을 '원본 크기 폴백'으로 변경하세요."
+                        )
                 else:
                     _emit(88.0, 0.0, "shrinking_disk")
                     sr = shrink_qcow2_image_offline(
                         qcow2_path=tmp_target_path,
                         target_gib=int(shrink_target_gib or 0),
                         drop_trailing_recovery=bool(shrink_drop_trailing_recovery),
+                        allow_tier2_rebuild=True,
                     )
                     shrink_result_dict = sr.to_dict()
                     if sr.shrunk:
-                        # Re-verify QCOW2 structural integrity after shrink
+                        # Re-verify QCOW2 structural integrity & virtual-size gate after shrink
                         chk2 = subprocess.run(
                             [qemu_bin, "check", "--output=json", tmp_target_path],
                             capture_output=True,
@@ -322,9 +332,15 @@ def convert_image_to_qcow2(
                                 f"{chk2.stderr.strip() or chk2.stdout.strip()}"
                             )
                         qemu_check_detail = (
-                            f"PASSED (qemu-img check + compare + offline shrink "
+                            f"PASSED (qemu-img check + compare + offline shrink [{sr.method}] "
                             f"{round(sr.original_virtual_bytes / (1024 ** 3), 1)}GiB -> "
                             f"{round(sr.final_virtual_bytes / (1024 ** 3), 1)}GiB)"
+                        )
+                    elif strict_policy and settings.execution_mode == "production":
+                        raise RuntimeError(
+                            f"DISK_SHRINK_FAILED_STRICT: 목표 가상 크기({shrink_target_gib} GiB) 축소에 실패했습니다 "
+                            f"(원본 {round(sr.original_virtual_bytes / (1024 ** 3), 1)} GiB). 사유: {sr.reason}. "
+                            f"원본 크기 그대로 등록하려면 Plan의 축소 실패 정책을 '원본 크기 폴백(fallback_original)'으로 변경하세요."
                         )
                     # If compression was requested, compress the (shrunk or unshrunk) QCOW2 now
                     if use_compression:
@@ -353,7 +369,10 @@ def convert_image_to_qcow2(
                     raise RuntimeError(f"Output image format mismatch: expected qcow2, got {info_out.get('format')}")
                 if info_out.get("backing-filename"):
                     raise RuntimeError("BACKING_FILE_FORBIDDEN: Output QCOW2 unexpectedly references a backing file")
-                if settings.execution_mode == "production" and info_out.get("virtual-size"):
+                if info_out.get("virtual-size") and (
+                    settings.execution_mode == "production"
+                    or (shrink_result_dict and shrink_result_dict.get("shrunk"))
+                ):
                     verified_virtual_size = int(info_out["virtual-size"])
 
             used_real_qemu = True
