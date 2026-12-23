@@ -74,6 +74,9 @@ $cTotal = if ($cVol) { [int64]$cVol.Size } else { 0 }
 $cFree = if ($cVol) { [int64]$cVol.SizeRemaining } else { 0 }
 $d2vPresent = Test-Path 'C:\Tools\disk2vhd64.exe'
 
+$win32Vols = @()
+try { $win32Vols = @(Get-CimInstance -ClassName Win32_Volume -ErrorAction SilentlyContinue) } catch { $win32Vols = @() }
+
 $disksOut = @()
 foreach ($d in @(Get-Disk | Sort-Object Number)) {
   $parts = @()
@@ -82,6 +85,19 @@ foreach ($d in @(Get-Disk | Sort-Object Number)) {
   foreach ($p in @(Get-Partition -DiskNumber $d.Number | Sort-Object PartitionNumber)) {
     $vol = $null
     if ($p.DriveLetter) { $vol = Get-Volume -DriveLetter $p.DriveLetter }
+    $w32v = $null
+    if ($p.DriveLetter) {
+      $dlKey = "$($p.DriveLetter):"
+      $w32v = $win32Vols | Where-Object { [string]$_.DriveLetter -ieq $dlKey } | Select-Object -First 1
+    }
+    if (-not $w32v -and $p.AccessPaths) {
+      foreach ($ap in @($p.AccessPaths)) {
+        if ($ap -match '^\\\\\?\\Volume\{') {
+          $w32v = $win32Vols | Where-Object { [string]$_.DeviceID -ieq $ap } | Select-Object -First 1
+          if ($w32v) { break }
+        }
+      }
+    }
     if ($vol -and $vol.Size -gt 0) {
       $volUsed = [Math]::Max([int64]0, [int64]($vol.Size - $vol.SizeRemaining))
       $p2vTempDir = "$($p.DriveLetter):\P2VTemp"
@@ -93,18 +109,43 @@ foreach ($d in @(Get-Disk | Sort-Object Number)) {
       $hasVolUsage = $true
     }
     $gpt = [string]$p.GptType
-    $isEfi = ($gpt -ieq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $p.Type -match 'System')
-    $isSysRes = ($gpt -ieq '{e3c9e316-0b5c-4db8-817d-f92df00215ae}' -or $p.Type -match 'Reserved')
-    $mp = if ($p.DriveLetter) { "$($p.DriveLetter):\" } elseif ($isEfi) { 'EFI' } else { '' }
+    $pTypeStr = [string]$p.Type
+    $isEfi = ($gpt -ieq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $pTypeStr -match 'System')
+    $isMsr = ($gpt -ieq '{e3c9e316-0b5c-4db8-817d-f92df00215ae}' -or $pTypeStr -match '^Reserved$')
+    $isRecovery = ($gpt -ieq '{de94bba4-06d1-4d40-a16a-bfd50179d6ac}' -or $pTypeStr -match 'Recovery')
+    $isSysVol = [bool]($w32v -and $w32v.SystemVolume)
+    $isBootVol = [bool]($w32v -and $w32v.BootVolume)
+    $volDriveType = if ($w32v -and $null -ne $w32v.DriveType) { [int]$w32v.DriveType } else { 3 }
+    $volGuid = if ($w32v -and $w32v.DeviceID) { [string]$w32v.DeviceID } else { '' }
+    $volLabel = if ($w32v -and $w32v.Label) { [string]$w32v.Label } else { '' }
+    $isSysRes = ($isSysVol -and -not $isBootVol) -or ($p.IsActive -and -not $isBootVol -and [int64]$p.Size -lt 600MB) -or ($volLabel -match 'System Reserved|시스템 예약')
+    $partClass = if ($volDriveType -ne 3) { 'NETWORK_OR_NON_FIXED' }
+      elseif ($isEfi) { 'EFI' }
+      elseif ($isMsr) { 'MSR' }
+      elseif ($isRecovery) { 'RECOVERY' }
+      elseif ($isSysRes) { 'SYSTEM_RESERVED' }
+      elseif ($isBootVol -or ($p.DriveLetter -and [string]$p.DriveLetter -ieq 'C')) { 'OS' }
+      else { 'DATA' }
+    $mp = if ($p.DriveLetter) { "$($p.DriveLetter):\" } elseif ($isEfi) { 'EFI' } elseif ($isSysRes) { 'System Reserved' } else { '' }
     $parts += [PSCustomObject]@{
       name = "Partition $($p.PartitionNumber)"
+      partition_number = [int]$p.PartitionNumber
       start_offset = [int64]$p.Offset
       size_bytes = [int64]$p.Size
-      fs_type = if ($vol -and $vol.FileSystem) { [string]$vol.FileSystem } elseif ($isEfi) { 'FAT32' } else { [string]$p.Type }
+      fs_type = if ($vol -and $vol.FileSystem) { [string]$vol.FileSystem } elseif ($w32v -and $w32v.FileSystem) { [string]$w32v.FileSystem } elseif ($isEfi) { 'FAT32' } else { $pTypeStr }
       mountpoint = $mp
       fs_uuid = [string]$p.Guid
+      volume_guid = $volGuid
+      volume_label = $volLabel
+      drive_type = $volDriveType
+      system_volume = $isSysVol
+      boot_volume = $isBootVol
+      is_active = [bool]$p.IsActive
       is_efi = [bool]$isEfi
+      is_msr = [bool]$isMsr
+      is_recovery = [bool]$isRecovery
       is_system_reserved = [bool]$isSysRes
+      partition_class = $partClass
     }
   }
   $bus = [string]$d.BusType
@@ -225,16 +266,21 @@ def run_windows_winrm_discovery(connection_info: Dict[str, Any]) -> Dict[str, An
             parts = d.get("partitions") or []
             if isinstance(parts, dict):
                 parts = [parts]
+            from app.worker.adapters.windows.vss import classify_windows_partition
+
+            classified_parts = [classify_windows_partition(p) for p in parts]
+            vss_eligible_parts = [cp for cp in classified_parts if cp["vss_eligible"]]
             drive_letters = [
-                p["mountpoint"].rstrip("\\")
-                for p in parts
-                if p.get("mountpoint")
-                and ":" in p["mountpoint"]
-                and not p.get("is_system_reserved")
-                and not p.get("is_efi")
-                and (int(p.get("size_bytes") or 0) == 0 or int(p.get("size_bytes") or 0) >= 100 * 1024 * 1024)
+                str(cp["drive_letter"]).rstrip("\\")
+                for cp in vss_eligible_parts
+                if cp.get("drive_letter")
             ]
-            # Prioritize C: (OS boot volume) first if present so VSS never picks a temporary/auxiliary letter first
+            volume_guids = [
+                str(cp["volume_guid"])
+                for cp in vss_eligible_parts
+                if cp.get("volume_guid")
+            ]
+            # Prioritize C: (OS boot volume) first so VSS never picks a temporary/auxiliary letter first
             drive_letters.sort(key=lambda dl: (0 if dl.upper() == "C:" else 1, dl.upper()))
             part_table = str(d.get("partition_table") or ("GPT" if firmware == "UEFI" else "MBR"))
             has_ldm_part = any("ldm" in str(p.get("fs_type") or "").lower() for p in parts)
@@ -261,6 +307,8 @@ def run_windows_winrm_discovery(connection_info: Dict[str, Any]) -> Dict[str, An
                     "disk_number": d.get("number", 0),
                     "bus_type": d.get("bus_type", ""),
                     "drive_letters": drive_letters,
+                    "volume_guids": volume_guids,
+                    "classified_partitions": classified_parts,
                     "is_dynamic_disk": storage_layout == "DynamicDisk",
                 },
             })

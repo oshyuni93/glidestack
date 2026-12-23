@@ -85,6 +85,8 @@ NON_RETRYABLE_ERROR_CODES = {
     "RESOURCE_OWNERSHIP_CONFLICT",
     "SOURCE_FENCE_UNKNOWN",
     "SOURCE_POWERSHELL_POLICY_BLOCKED",
+    "VSS_ACCESS_DENIED",
+    "VSS_INSUFFICIENT_STORAGE",
 }
 
 ERROR_REMEDIATION_MAP = {
@@ -105,6 +107,8 @@ ERROR_REMEDIATION_MAP = {
     "CBT_NOT_SUPPORTED": "원본에 Native CBT가 없습니다. Go Native Agent를 배포하거나 Plan의 replication_mode를 hash_delta / optional로 전환하세요.",
     "ADAPTATION_INPUT_MISSING": "Staging 세대 이미지 파일(.raw/.vhdx)을 찾을 수 없습니다. Retry를 실행하면 누락된 초기 복제 세대를 자동 복구하거나 Checkpoint에서 이어서 진행합니다.",
     "SOURCE_POWERSHELL_POLICY_BLOCKED": "원본 Windows의 PowerShell 실행 정책(Restricted/AllSigned/GPO/AppLocker/WDAC)에 의해 스크립트 실행이 차단되었습니다. 운영 환경에서는 조직 인증서로 서명된 PowerShell 스크립트를 적용하거나, 승인된 PoC 환경에 한해 WINDOWS_POWERSHELL_POLICY_MODE=poc_bypass 및 WINDOWS_POWERSHELL_POC_BYPASS_APPROVED=true를 설정하세요.",
+    "VSS_ACCESS_DENIED": "Windows VSS 스냅샷 생성 권한이 거부되었습니다(Access Denied / 0x80070005). 로그의 VolumeGUID·DriveLetter·ExecUser·CorrelationID를 확인하고, WinRM 계정이 관리자 권한(기본 Administrator 또는 UAC 원격 토큰 허용)으로 실행되는지 점검하세요.",
+    "VSS_INSUFFICIENT_STORAGE": "Windows VSS 스냅샷 생성 실패(ReturnValue=6, 미지원 볼륨 또는 Shadow Storage 공간 부족). 로그의 VolumeGUID·PartitionType·SizeMB·FreeMB를 확인하고, 전용 시스템 예약 파티션(47MB 등)이 아닌 OS/Data NTFS 볼륨에 충분한 VSS Shadow Storage가 할당되어 있는지 점검하세요.",
 }
 
 
@@ -854,6 +858,7 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
                             "app_writer_verified": source.os_type.lower() == "windows",
                             "connection_info": conn_info,
                             "disk_metadata": dsk.disk_metadata or {},
+                            "trace_id": job.trace_id,
                         },
                     )
                     achieved_level_str = (snap_res.get("consistency_level") or "crash-consistent").lower()

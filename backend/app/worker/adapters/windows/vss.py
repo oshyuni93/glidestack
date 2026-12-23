@@ -41,6 +41,74 @@ def classify_vss_return_value(return_value: int) -> Dict[str, Any]:
     )
 
 
+def classify_windows_partition(part: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Partition Classification Engine (Req #4, #5, #9):
+    Classifies a Windows partition into one of:
+      - EFI                 (vss_eligible=False, strategy=BOOT_PARTITION_PRESERVE)
+      - MSR                 (vss_eligible=False, strategy=PARTITION_REBUILD)
+      - RECOVERY            (vss_eligible=False, strategy=SKIP_OR_REBUILD)
+      - SYSTEM_RESERVED     (vss_eligible=False, strategy=SYSTEM_PARTITION_COPY)
+      - NETWORK_OR_NON_FIXED(vss_eligible=False, strategy=EXCLUDE)
+      - OS                  (vss_eligible=True,  strategy=VSS_SNAPSHOT)
+      - DATA                (vss_eligible=True,  strategy=VSS_SNAPSHOT)
+    """
+    drive_type = int(part.get("drive_type") if part.get("drive_type") is not None else 3)
+    fs_type = str(part.get("fs_type") or "").strip().upper()
+    mp = str(part.get("mountpoint") or "").strip()
+    drive_letter = mp.rstrip("\\") if (mp and ":" in mp) else ""
+    vol_guid = str(part.get("volume_guid") or "").strip()
+    vol_label = str(part.get("volume_label") or part.get("name") or "").strip()
+    size_bytes = int(part.get("size_bytes") or 0)
+    is_sys = bool(part.get("system_volume", False))
+    is_boot = bool(part.get("boot_volume", False))
+    is_active = bool(part.get("is_active", False))
+    is_efi = bool(part.get("is_efi", False))
+    is_msr = bool(part.get("is_msr", False))
+    is_recovery = bool(part.get("is_recovery", False))
+    is_sys_res = bool(part.get("is_system_reserved", False))
+
+    if drive_type != 3:
+        p_class, vss_ok, strategy = "NETWORK_OR_NON_FIXED", False, "EXCLUDE"
+    elif is_efi or mp.upper() == "EFI" or (fs_type in ("FAT32", "FAT") and is_sys):
+        p_class, vss_ok, strategy = "EFI", False, "BOOT_PARTITION_PRESERVE"
+    elif is_msr or fs_type == "RESERVED":
+        p_class, vss_ok, strategy = "MSR", False, "PARTITION_REBUILD"
+    elif is_recovery or "recovery" in vol_label.lower() or "winre" in vol_label.lower():
+        p_class, vss_ok, strategy = "RECOVERY", False, "SKIP_OR_REBUILD"
+    elif (
+        is_sys_res
+        or (is_sys and not is_boot)
+        or (is_active and not is_boot and 0 < size_bytes < 600 * 1024 * 1024)
+        or "system reserved" in vol_label.lower()
+        or "시스템 예약" in vol_label
+        or (0 < size_bytes < 100 * 1024 * 1024 and not is_boot)
+    ):
+        p_class, vss_ok, strategy = "SYSTEM_RESERVED", False, "SYSTEM_PARTITION_COPY"
+    elif is_boot or drive_letter.upper() == "C:":
+        p_class = "OS"
+        vss_ok = (not fs_type) or (fs_type == "NTFS")
+        strategy = "VSS_SNAPSHOT" if vss_ok else "SYSTEM_PARTITION_COPY"
+    else:
+        p_class = "DATA"
+        vss_ok = (not fs_type) or (fs_type == "NTFS")
+        strategy = "VSS_SNAPSHOT" if vss_ok else "EXCLUDE"
+
+    return {
+        "partition_class": p_class,
+        "vss_eligible": vss_ok,
+        "replication_strategy": strategy,
+        "drive_letter": drive_letter,
+        "volume_guid": vol_guid,
+        "volume_label": vol_label,
+        "fs_type": fs_type,
+        "size_bytes": size_bytes,
+        "drive_type": drive_type,
+        "system_volume": is_sys,
+        "boot_volume": is_boot,
+    }
+
+
 def is_vss_writer_healthy(writer: Dict[str, str]) -> bool:
     """
     Determine whether a Windows VSS Writer is healthy enough for snapshot creation.
@@ -162,17 +230,20 @@ def create_windows_vss_snapshot(
     if settings.execution_mode == "production":
         conn_info = options.get("connection_info") or {}
         disk_meta = options.get("disk_metadata") or {}
+        trace_id = str(options.get("trace_id") or "")
+        # Req #8: Prefer Volume GUIDs from Discovery first, then prioritized drive letters (C: first, Z:/Y:/X: last)
+        vol_guids = [str(g).strip() for g in (disk_meta.get("volume_guids") or []) if str(g).strip()]
         raw_letters = [
             str(dl).strip().rstrip("\\")
             for dl in (disk_meta.get("drive_letters") or ["C:"])
             if str(dl).strip() and ":" in str(dl)
         ]
-        if not raw_letters:
+        if not raw_letters and not vol_guids:
             raw_letters = ["C:"]
-        # Prioritize C: first and avoid picking stale/temp mount letters (Z:, Y:, X:) ahead of real OS/Data letters
         raw_letters.sort(key=lambda dl: (0 if dl.upper() == "C:" else (2 if dl.upper() in ("Z:", "Y:", "X:") else 1), dl.upper()))
-        volume = raw_letters[0] + "\\"
-        candidates_csv = ",".join(dl + "\\" for dl in raw_letters)
+        all_candidates = vol_guids + [dl + "\\" for dl in raw_letters]
+        volume = all_candidates[0]
+        candidates_csv = ",".join(all_candidates)
 
         session = open_winrm_session(conn_info)
         writers: List[Dict[str, str]] = []
@@ -188,6 +259,9 @@ def create_windows_vss_snapshot(
         eval_res = evaluate_vss_writers(writers, allow_crash_consistent=allow_crash)
 
         default_create_ps = r"""$ErrorActionPreference = 'Stop'
+$corrId = '{trace_id}'
+$vssCtx = 'ClientAccessible'
+$execUser = try { (& whoami.exe 2>$null | Out-String).Trim() } catch { [Environment]::UserName }
 $rawCandidates = '{volume_candidates}'
 $candidates = @($rawCandidates -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if ($candidates.Count -eq 0) { $candidates = @('{volume}') }
@@ -199,8 +273,8 @@ try {
   try { $allVols = @(Get-WmiObject -Class Win32_Volume -ErrorAction Stop) } catch { $allVols = @() }
 }
 
-$selectedVol = $null
 $selectedVolObj = $null
+$selectedPartClass = 'UNKNOWN'
 $skippedSysVol = $null
 
 foreach ($cand in $candidates) {
@@ -210,65 +284,66 @@ foreach ($cand in $candidates) {
     $dl = ([string]$v.DriveLetter).TrimEnd('\').ToUpper()
     $did = ([string]$v.DeviceID).TrimEnd('\').ToUpper()
     $nm = ([string]$v.Name).TrimEnd('\').ToUpper()
-    if (($dl -and $dl -eq $normCand) -or ($did -and $did -eq $normCand) -or ($nm -and $nm -eq $normCand)) {
+    if (($did -and $did -eq $normCand) -or ($dl -and $dl -eq $normCand) -or ($nm -and $nm -eq $normCand)) {
       $matched = $v
       break
     }
   }
-  if (-not $matched) {
-    # Skip stale/unmounted temporary drive letters (e.g. Z:\ from prior Disk2vhd mount) if another candidate exists
-    continue
-  }
+  if (-not $matched) { continue }
   $mFs = ([string]$matched.FileSystem).ToUpper()
   $mSizeMb = if ($matched.Capacity) { [math]::Round([double]$matched.Capacity / 1MB, 2) } else { 0 }
   $mIsSys = [bool]$matched.SystemVolume
   $mIsBoot = [bool]$matched.BootVolume
   $mDriveType = if ($null -ne $matched.DriveType) { [int]$matched.DriveType } else { 3 }
-  if ($mDriveType -ne 3) {
-    continue
-  }
+  # Req #9: Exclude network / non-fixed drives from local VSS
+  if ($mDriveType -ne 3) { continue }
+  # Req #3/#4/#5: Exclude dedicated System Reserved / EFI / small <100MB non-boot volumes from VSS
   if (($mIsSys -and -not $mIsBoot) -or ($mFs -and $mFs -ne 'NTFS') -or ($mSizeMb -gt 0 -and $mSizeMb -lt 100 -and -not $mIsBoot)) {
     if (-not $skippedSysVol) { $skippedSysVol = @{ cand = $cand; obj = $matched } }
     continue
   }
-  $selectedVol = $cand
   $selectedVolObj = $matched
+  $selectedPartClass = if ($mIsBoot -or ([string]$matched.DriveLetter -ieq 'C:')) { 'OS' } else { 'DATA' }
   break
 }
 
-# If no candidate matched in Win32_Volume (e.g. stale Z:\ only) and a dedicated system partition was skipped, return SYSTEM_PARTITION_COPY
 if (-not $selectedVolObj -and $skippedSysVol) {
   $v = $skippedSysVol.obj
   [PSCustomObject]@{
     strategy = 'SYSTEM_PARTITION_COPY'
+    partition_class = 'SYSTEM_RESERVED'
     shadow_id = ''
     device_object = ''
     volume_name = [string]$skippedSysVol.cand
     volume_guid = if ($v.DeviceID) { [string]$v.DeviceID } else { [string]$skippedSysVol.cand }
+    drive_letter = if ($v.DriveLetter) { [string]$v.DriveLetter } else { '' }
     volume_label = if ($v.Label) { [string]$v.Label } else { '' }
     filesystem = if ($v.FileSystem) { [string]$v.FileSystem } else { '' }
     size_mb = if ($v.Capacity) { [math]::Round([double]$v.Capacity / 1MB, 2) } else { 0 }
     free_mb = if ($v.FreeSpace) { [math]::Round([double]$v.FreeSpace / 1MB, 2) } else { 0 }
     system_volume = [bool]$v.SystemVolume
     boot_volume = [bool]$v.BootVolume
+    exec_user = $execUser
+    correlation_id = $corrId
     return_value = 0
   } | ConvertTo-Json -Compress
   exit 0
 }
 
-# Fallback: if all candidates were stale/unmounted (e.g. Z:\ was unmounted after prior capture), pick first fixed NTFS OS/Data volume
 if (-not $selectedVolObj -and $allVols.Count -gt 0) {
   $fallback = $allVols | Where-Object {
-    ([int]$_.DriveType -eq 3) -and ([string]$_.FileSystem -eq 'NTFS') -and $_.DriveLetter -and -not ($_.SystemVolume -and -not $_.BootVolume) -and ([double]$_.Capacity -ge 100MB)
+    ([int]$_.DriveType -eq 3) -and ([string]$_.FileSystem -eq 'NTFS') -and -not ($_.SystemVolume -and -not $_.BootVolume) -and ([double]$_.Capacity -ge 100MB)
   } | Sort-Object { if ([string]$_.DriveLetter -eq 'C:') { 0 } else { 1 } }, DriveLetter | Select-Object -First 1
   if ($fallback) {
-    $selectedVol = ([string]$fallback.DriveLetter).TrimEnd('\') + '\'
     $selectedVolObj = $fallback
+    $selectedPartClass = if ($fallback.BootVolume -or ([string]$fallback.DriveLetter -ieq 'C:')) { 'OS' } else { 'DATA' }
   }
 }
 
-$targetVol = if ($selectedVol) { $selectedVol } else { $candidates[0] }
-$volGuid = if ($selectedVolObj -and $selectedVolObj.DeviceID) { [string]$selectedVolObj.DeviceID } else { $targetVol }
+# Req #8: Prefer Volume GUID (\\?\Volume{...}\) directly for Win32_ShadowCopy.Create (no temp drive letter needed)
+$volGuid = if ($selectedVolObj -and $selectedVolObj.DeviceID) { [string]$selectedVolObj.DeviceID } else { '' }
+$volLetter = if ($selectedVolObj -and $selectedVolObj.DriveLetter) { ([string]$selectedVolObj.DriveLetter).TrimEnd('\') + '\' } else { '' }
+$vssTarget = if ($volGuid) { $volGuid } elseif ($volLetter) { $volLetter } else { $candidates[0] }
 $volLabel = if ($selectedVolObj -and $selectedVolObj.Label) { [string]$selectedVolObj.Label } else { '' }
 $volFs = if ($selectedVolObj -and $selectedVolObj.FileSystem) { [string]$selectedVolObj.FileSystem } else { '' }
 $volSizeMb = if ($selectedVolObj -and $selectedVolObj.Capacity) { [math]::Round([double]$selectedVolObj.Capacity / 1MB, 2) } else { 0 }
@@ -277,48 +352,70 @@ $isSysVol = [bool]($selectedVolObj -and $selectedVolObj.SystemVolume)
 $isBootVol = [bool]($selectedVolObj -and $selectedVolObj.BootVolume)
 
 try {
-  $res = Invoke-CimMethod -Namespace root/cimv2 -ClassName Win32_ShadowCopy -MethodName Create -Arguments @{ Volume = $targetVol; Context = 'ClientAccessible' } -ErrorAction Stop
+  try {
+    $res = Invoke-CimMethod -Namespace root/cimv2 -ClassName Win32_ShadowCopy -MethodName Create -Arguments @{ Volume = $vssTarget; Context = $vssCtx } -ErrorAction Stop
+  } catch {
+    $res = (Get-WmiObject -List Win32_ShadowCopy).Create($vssTarget, $vssCtx)
+  }
 } catch {
-  $res = (Get-WmiObject -List Win32_ShadowCopy).Create($targetVol, 'ClientAccessible')
+  $hr = if ($_.Exception -and $null -ne $_.Exception.HResult) { ('0x{0:X8}' -f ($_.Exception.HResult -band 0xFFFFFFFF)) } else { 'UNKNOWN' }
+  throw "Win32_ShadowCopy.Create exception: $($_.Exception.Message) [VolumeGUID=$volGuid, DriveLetter=$volLetter, Target=$vssTarget, PartitionType=$selectedPartClass, Context=$vssCtx, ReturnValue=EXCEPTION, HRESULT=$hr, ExecUser=$execUser, CorrelationID=$corrId, SizeMB=$volSizeMb, FreeMB=$volFreeMb]"
 }
+
 if ($res.ReturnValue -ne 0) {
-  throw "Win32_ShadowCopy.Create failed with ReturnValue=$($res.ReturnValue) [Volume=$targetVol, VolumeGUID=$volGuid, Label=$volLabel, FS=$volFs, SizeMB=$volSizeMb, FreeMB=$volFreeMb, SystemVolume=$isSysVol, BootVolume=$isBootVol]"
+  throw "Win32_ShadowCopy.Create failed with ReturnValue=$($res.ReturnValue) [VolumeGUID=$volGuid, DriveLetter=$volLetter, Target=$vssTarget, PartitionType=$selectedPartClass, Context=$vssCtx, HRESULT=0x00000000, ExecUser=$execUser, CorrelationID=$corrId, Label=$volLabel, FS=$volFs, SizeMB=$volSizeMb, FreeMB=$volFreeMb, SystemVolume=$isSysVol, BootVolume=$isBootVol]"
 }
 $sc = $null
 try { $sc = Get-CimInstance -ClassName Win32_ShadowCopy -ErrorAction Stop | Where-Object { $_.ID -eq $res.ShadowID } } catch { $sc = Get-WmiObject Win32_ShadowCopy | Where-Object { $_.ID -eq $res.ShadowID } }
 [PSCustomObject]@{
   strategy = 'VSS_SNAPSHOT'
+  partition_class = $selectedPartClass
   shadow_id = [string]$res.ShadowID
   device_object = if ($sc) { [string]$sc.DeviceObject } else { [string]$res.ShadowID }
-  volume_name = if ($sc) { [string]$sc.VolumeName } else { $targetVol }
+  volume_name = if ($sc) { [string]$sc.VolumeName } else { $vssTarget }
   volume_guid = $volGuid
+  drive_letter = $volLetter
   volume_label = $volLabel
   filesystem = $volFs
   size_mb = $volSizeMb
   free_mb = $volFreeMb
   system_volume = $isSysVol
   boot_volume = $isBootVol
+  exec_user = $execUser
+  correlation_id = $corrId
   return_value = 0
 } | ConvertTo-Json -Compress
 """
         create_ps = render_script_template(
             get_active_script("windows_vss_create", default_create_ps),
-            {"volume": volume, "volume_candidates": candidates_csv},
+            {"volume": volume, "volume_candidates": candidates_csv, "trace_id": trace_id},
         )
-        # VSS-008: Retry transient VSS ReturnValues (e.g. ReturnValue=7/9/10/12) up to 3 attempts
+        # Req #11: Only retry transient VSS ReturnValues (7/9/10/12). Never auto-retry Access Denied or Insufficient Storage!
         rc_c, out_c, err_c = 1, "", ""
         for vss_attempt in range(3):
             rc_c, out_c, err_c = run_powershell(session, create_ps)
             if rc_c == 0 and out_c:
                 break
             import re as _re
-            m_rv = _re.search(r"ReturnValue=(\d+)", f"{err_c} {out_c}")
+            combined_err = f"{err_c} {out_c}".strip()
+            m_rv = _re.search(r"ReturnValue=(\d+)", combined_err)
             rv_num = int(m_rv.group(1)) if m_rv else -1
-            rv_info = classify_vss_return_value(rv_num) if rv_num >= 0 else {"retryable": False, "desc": ""}
+            rv_info = classify_vss_return_value(rv_num) if rv_num >= 0 else {"code": "UNKNOWN", "retryable": False, "desc": ""}
+            low_err = combined_err.lower()
+            is_access_denied = (rv_num == 1) or ("access is denied" in low_err) or ("0x80070005" in low_err) or ("액세스가 거부" in combined_err)
+            is_insufficient = (rv_num == 6)
+            if is_access_denied:
+                raise RuntimeError(
+                    f"VSS_ACCESS_DENIED: Windows VSS Shadow Copy creation denied for '{volume}' (CorrelationID={trace_id}): {combined_err}"
+                )
+            if is_insufficient:
+                raise RuntimeError(
+                    f"VSS_INSUFFICIENT_STORAGE: Windows VSS Shadow Copy failed with ReturnValue=6 ({rv_info['desc']}) for '{volume}' (CorrelationID={trace_id}): {combined_err}"
+                )
             if not rv_info.get("retryable") or vss_attempt == 2:
                 extra = f" ({rv_info['code']}: {rv_info['desc']})" if rv_num >= 0 else ""
                 raise RuntimeError(
-                    f"SNAPSHOT_CREATE_FAILED: Windows VSS Shadow Copy creation failed for volume '{volume}'{extra}: {err_c or out_c}"
+                    f"SNAPSHOT_CREATE_FAILED: Windows VSS Shadow Copy creation failed for volume '{volume}'{extra} (CorrelationID={trace_id}): {combined_err}"
                 )
             time.sleep(5 * (vss_attempt + 1))
 

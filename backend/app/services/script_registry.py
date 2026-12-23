@@ -110,6 +110,9 @@ $cTotal = if ($cVol) { [int64]$cVol.Size } else { 0 }
 $cFree = if ($cVol) { [int64]$cVol.SizeRemaining } else { 0 }
 $d2vPresent = Test-Path 'C:\Tools\disk2vhd64.exe'
 
+$win32Vols = @()
+try { $win32Vols = @(Get-CimInstance -ClassName Win32_Volume -ErrorAction SilentlyContinue) } catch { $win32Vols = @() }
+
 $disksOut = @()
 foreach ($d in @(Get-Disk | Sort-Object Number)) {
   $parts = @()
@@ -118,6 +121,19 @@ foreach ($d in @(Get-Disk | Sort-Object Number)) {
   foreach ($p in @(Get-Partition -DiskNumber $d.Number | Sort-Object PartitionNumber)) {
     $vol = $null
     if ($p.DriveLetter) { $vol = Get-Volume -DriveLetter $p.DriveLetter }
+    $w32v = $null
+    if ($p.DriveLetter) {
+      $dlKey = "$($p.DriveLetter):"
+      $w32v = $win32Vols | Where-Object { [string]$_.DriveLetter -ieq $dlKey } | Select-Object -First 1
+    }
+    if (-not $w32v -and $p.AccessPaths) {
+      foreach ($ap in @($p.AccessPaths)) {
+        if ($ap -match '^\\\\\?\\Volume\{') {
+          $w32v = $win32Vols | Where-Object { [string]$_.DeviceID -ieq $ap } | Select-Object -First 1
+          if ($w32v) { break }
+        }
+      }
+    }
     if ($vol -and $vol.Size -gt 0) {
       $volUsed = [Math]::Max([int64]0, [int64]($vol.Size - $vol.SizeRemaining))
       $p2vTempDir = "$($p.DriveLetter):\P2VTemp"
@@ -129,18 +145,43 @@ foreach ($d in @(Get-Disk | Sort-Object Number)) {
       $hasVolUsage = $true
     }
     $gpt = [string]$p.GptType
-    $isEfi = ($gpt -ieq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $p.Type -match 'System')
-    $isSysRes = ($gpt -ieq '{e3c9e316-0b5c-4db8-817d-f92df00215ae}' -or $p.Type -match 'Reserved')
-    $mp = if ($p.DriveLetter) { "$($p.DriveLetter):\" } elseif ($isEfi) { 'EFI' } else { '' }
+    $pTypeStr = [string]$p.Type
+    $isEfi = ($gpt -ieq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or $pTypeStr -match 'System')
+    $isMsr = ($gpt -ieq '{e3c9e316-0b5c-4db8-817d-f92df00215ae}' -or $pTypeStr -match '^Reserved$')
+    $isRecovery = ($gpt -ieq '{de94bba4-06d1-4d40-a16a-bfd50179d6ac}' -or $pTypeStr -match 'Recovery')
+    $isSysVol = [bool]($w32v -and $w32v.SystemVolume)
+    $isBootVol = [bool]($w32v -and $w32v.BootVolume)
+    $volDriveType = if ($w32v -and $null -ne $w32v.DriveType) { [int]$w32v.DriveType } else { 3 }
+    $volGuid = if ($w32v -and $w32v.DeviceID) { [string]$w32v.DeviceID } else { '' }
+    $volLabel = if ($w32v -and $w32v.Label) { [string]$w32v.Label } else { '' }
+    $isSysRes = ($isSysVol -and -not $isBootVol) -or ($p.IsActive -and -not $isBootVol -and [int64]$p.Size -lt 600MB) -or ($volLabel -match 'System Reserved|시스템 예약')
+    $partClass = if ($volDriveType -ne 3) { 'NETWORK_OR_NON_FIXED' }
+      elseif ($isEfi) { 'EFI' }
+      elseif ($isMsr) { 'MSR' }
+      elseif ($isRecovery) { 'RECOVERY' }
+      elseif ($isSysRes) { 'SYSTEM_RESERVED' }
+      elseif ($isBootVol -or ($p.DriveLetter -and [string]$p.DriveLetter -ieq 'C')) { 'OS' }
+      else { 'DATA' }
+    $mp = if ($p.DriveLetter) { "$($p.DriveLetter):\" } elseif ($isEfi) { 'EFI' } elseif ($isSysRes) { 'System Reserved' } else { '' }
     $parts += [PSCustomObject]@{
       name = "Partition $($p.PartitionNumber)"
+      partition_number = [int]$p.PartitionNumber
       start_offset = [int64]$p.Offset
       size_bytes = [int64]$p.Size
-      fs_type = if ($vol -and $vol.FileSystem) { [string]$vol.FileSystem } elseif ($isEfi) { 'FAT32' } else { [string]$p.Type }
+      fs_type = if ($vol -and $vol.FileSystem) { [string]$vol.FileSystem } elseif ($w32v -and $w32v.FileSystem) { [string]$w32v.FileSystem } elseif ($isEfi) { 'FAT32' } else { $pTypeStr }
       mountpoint = $mp
       fs_uuid = [string]$p.Guid
+      volume_guid = $volGuid
+      volume_label = $volLabel
+      drive_type = $volDriveType
+      system_volume = $isSysVol
+      boot_volume = $isBootVol
+      is_active = [bool]$p.IsActive
       is_efi = [bool]$isEfi
+      is_msr = [bool]$isMsr
+      is_recovery = [bool]$isRecovery
       is_system_reserved = [bool]$isSysRes
+      partition_class = $partClass
     }
   }
   $bus = [string]$d.BusType
@@ -332,9 +373,12 @@ echo "CUTOVER_QUIESCE_READY"
         "os_type": "Windows",
         "stage": "VSS Shadow Copy Create",
         "name": "Windows VSS Shadow Copy 생성",
-        "description": "치환 변수: {volume}, {volume_candidates}. Win32_Volume으로 스테일/전용 시스템 예약 파티션(Z:, 47MB System Reserved 등)을 자동 스킵·분리하고, 실제 고정 NTFS OS/Data 볼륨에 Invoke-CimMethod/Win32_ShadowCopy.Create로 VSS 스냅샷을 생성합니다.",
+        "description": "치환 변수: {volume}, {volume_candidates}, {trace_id}. Win32_Volume으로 네트워크·전용 시스템 예약 파티션을 제외하고 Volume GUID 기반 Win32_ShadowCopy.Create를 수행하며 실패 시 VolumeGUID/DriveLetter/PartitionType/Context/ReturnValue/HRESULT/ExecUser/CorrelationID를 기록합니다.",
         "interpreter": "powershell",
         "content": r"""$ErrorActionPreference = 'Stop'
+$corrId = '{trace_id}'
+$vssCtx = 'ClientAccessible'
+$execUser = try { (& whoami.exe 2>$null | Out-String).Trim() } catch { [Environment]::UserName }
 $rawCandidates = '{volume_candidates}'
 $candidates = @($rawCandidates -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if ($candidates.Count -eq 0) { $candidates = @('{volume}') }
@@ -346,8 +390,8 @@ try {
   try { $allVols = @(Get-WmiObject -Class Win32_Volume -ErrorAction Stop) } catch { $allVols = @() }
 }
 
-$selectedVol = $null
 $selectedVolObj = $null
+$selectedPartClass = 'UNKNOWN'
 $skippedSysVol = $null
 
 foreach ($cand in $candidates) {
@@ -357,7 +401,7 @@ foreach ($cand in $candidates) {
     $dl = ([string]$v.DriveLetter).TrimEnd('\').ToUpper()
     $did = ([string]$v.DeviceID).TrimEnd('\').ToUpper()
     $nm = ([string]$v.Name).TrimEnd('\').ToUpper()
-    if (($dl -and $dl -eq $normCand) -or ($did -and $did -eq $normCand) -or ($nm -and $nm -eq $normCand)) {
+    if (($did -and $did -eq $normCand) -or ($dl -and $dl -eq $normCand) -or ($nm -and $nm -eq $normCand)) {
       $matched = $v
       break
     }
@@ -373,8 +417,8 @@ foreach ($cand in $candidates) {
     if (-not $skippedSysVol) { $skippedSysVol = @{ cand = $cand; obj = $matched } }
     continue
   }
-  $selectedVol = $cand
   $selectedVolObj = $matched
+  $selectedPartClass = if ($mIsBoot -or ([string]$matched.DriveLetter -ieq 'C:')) { 'OS' } else { 'DATA' }
   break
 }
 
@@ -382,16 +426,20 @@ if (-not $selectedVolObj -and $skippedSysVol) {
   $v = $skippedSysVol.obj
   [PSCustomObject]@{
     strategy = 'SYSTEM_PARTITION_COPY'
+    partition_class = 'SYSTEM_RESERVED'
     shadow_id = ''
     device_object = ''
     volume_name = [string]$skippedSysVol.cand
     volume_guid = if ($v.DeviceID) { [string]$v.DeviceID } else { [string]$skippedSysVol.cand }
+    drive_letter = if ($v.DriveLetter) { [string]$v.DriveLetter } else { '' }
     volume_label = if ($v.Label) { [string]$v.Label } else { '' }
     filesystem = if ($v.FileSystem) { [string]$v.FileSystem } else { '' }
     size_mb = if ($v.Capacity) { [math]::Round([double]$v.Capacity / 1MB, 2) } else { 0 }
     free_mb = if ($v.FreeSpace) { [math]::Round([double]$v.FreeSpace / 1MB, 2) } else { 0 }
     system_volume = [bool]$v.SystemVolume
     boot_volume = [bool]$v.BootVolume
+    exec_user = $execUser
+    correlation_id = $corrId
     return_value = 0
   } | ConvertTo-Json -Compress
   exit 0
@@ -399,16 +447,17 @@ if (-not $selectedVolObj -and $skippedSysVol) {
 
 if (-not $selectedVolObj -and $allVols.Count -gt 0) {
   $fallback = $allVols | Where-Object {
-    ([int]$_.DriveType -eq 3) -and ([string]$_.FileSystem -eq 'NTFS') -and $_.DriveLetter -and -not ($_.SystemVolume -and -not $_.BootVolume) -and ([double]$_.Capacity -ge 100MB)
+    ([int]$_.DriveType -eq 3) -and ([string]$_.FileSystem -eq 'NTFS') -and -not ($_.SystemVolume -and -not $_.BootVolume) -and ([double]$_.Capacity -ge 100MB)
   } | Sort-Object { if ([string]$_.DriveLetter -eq 'C:') { 0 } else { 1 } }, DriveLetter | Select-Object -First 1
   if ($fallback) {
-    $selectedVol = ([string]$fallback.DriveLetter).TrimEnd('\') + '\'
     $selectedVolObj = $fallback
+    $selectedPartClass = if ($fallback.BootVolume -or ([string]$fallback.DriveLetter -ieq 'C:')) { 'OS' } else { 'DATA' }
   }
 }
 
-$targetVol = if ($selectedVol) { $selectedVol } else { $candidates[0] }
-$volGuid = if ($selectedVolObj -and $selectedVolObj.DeviceID) { [string]$selectedVolObj.DeviceID } else { $targetVol }
+$volGuid = if ($selectedVolObj -and $selectedVolObj.DeviceID) { [string]$selectedVolObj.DeviceID } else { '' }
+$volLetter = if ($selectedVolObj -and $selectedVolObj.DriveLetter) { ([string]$selectedVolObj.DriveLetter).TrimEnd('\') + '\' } else { '' }
+$vssTarget = if ($volGuid) { $volGuid } elseif ($volLetter) { $volLetter } else { $candidates[0] }
 $volLabel = if ($selectedVolObj -and $selectedVolObj.Label) { [string]$selectedVolObj.Label } else { '' }
 $volFs = if ($selectedVolObj -and $selectedVolObj.FileSystem) { [string]$selectedVolObj.FileSystem } else { '' }
 $volSizeMb = if ($selectedVolObj -and $selectedVolObj.Capacity) { [math]::Round([double]$selectedVolObj.Capacity / 1MB, 2) } else { 0 }
@@ -417,27 +466,37 @@ $isSysVol = [bool]($selectedVolObj -and $selectedVolObj.SystemVolume)
 $isBootVol = [bool]($selectedVolObj -and $selectedVolObj.BootVolume)
 
 try {
-  $res = Invoke-CimMethod -Namespace root/cimv2 -ClassName Win32_ShadowCopy -MethodName Create -Arguments @{ Volume = $targetVol; Context = 'ClientAccessible' } -ErrorAction Stop
+  try {
+    $res = Invoke-CimMethod -Namespace root/cimv2 -ClassName Win32_ShadowCopy -MethodName Create -Arguments @{ Volume = $vssTarget; Context = $vssCtx } -ErrorAction Stop
+  } catch {
+    $res = (Get-WmiObject -List Win32_ShadowCopy).Create($vssTarget, $vssCtx)
+  }
 } catch {
-  $res = (Get-WmiObject -List Win32_ShadowCopy).Create($targetVol, 'ClientAccessible')
+  $hr = if ($_.Exception -and $null -ne $_.Exception.HResult) { ('0x{0:X8}' -f ($_.Exception.HResult -band 0xFFFFFFFF)) } else { 'UNKNOWN' }
+  throw "Win32_ShadowCopy.Create exception: $($_.Exception.Message) [VolumeGUID=$volGuid, DriveLetter=$volLetter, Target=$vssTarget, PartitionType=$selectedPartClass, Context=$vssCtx, ReturnValue=EXCEPTION, HRESULT=$hr, ExecUser=$execUser, CorrelationID=$corrId, SizeMB=$volSizeMb, FreeMB=$volFreeMb]"
 }
+
 if ($res.ReturnValue -ne 0) {
-  throw "Win32_ShadowCopy.Create failed with ReturnValue=$($res.ReturnValue) [Volume=$targetVol, VolumeGUID=$volGuid, Label=$volLabel, FS=$volFs, SizeMB=$volSizeMb, FreeMB=$volFreeMb, SystemVolume=$isSysVol, BootVolume=$isBootVol]"
+  throw "Win32_ShadowCopy.Create failed with ReturnValue=$($res.ReturnValue) [VolumeGUID=$volGuid, DriveLetter=$volLetter, Target=$vssTarget, PartitionType=$selectedPartClass, Context=$vssCtx, HRESULT=0x00000000, ExecUser=$execUser, CorrelationID=$corrId, Label=$volLabel, FS=$volFs, SizeMB=$volSizeMb, FreeMB=$volFreeMb, SystemVolume=$isSysVol, BootVolume=$isBootVol]"
 }
 $sc = $null
 try { $sc = Get-CimInstance -ClassName Win32_ShadowCopy -ErrorAction Stop | Where-Object { $_.ID -eq $res.ShadowID } } catch { $sc = Get-WmiObject Win32_ShadowCopy | Where-Object { $_.ID -eq $res.ShadowID } }
 [PSCustomObject]@{
   strategy = 'VSS_SNAPSHOT'
+  partition_class = $selectedPartClass
   shadow_id = [string]$res.ShadowID
   device_object = if ($sc) { [string]$sc.DeviceObject } else { [string]$res.ShadowID }
-  volume_name = if ($sc) { [string]$sc.VolumeName } else { $targetVol }
+  volume_name = if ($sc) { [string]$sc.VolumeName } else { $vssTarget }
   volume_guid = $volGuid
+  drive_letter = $volLetter
   volume_label = $volLabel
   filesystem = $volFs
   size_mb = $volSizeMb
   free_mb = $volFreeMb
   system_volume = $isSysVol
   boot_volume = $isBootVol
+  exec_user = $execUser
+  correlation_id = $corrId
   return_value = 0
 } | ConvertTo-Json -Compress
 """,
