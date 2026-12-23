@@ -19,7 +19,7 @@
 | v1.1 | 2026-12-05 | Platform Team | Guest Adaptation Engine, 4 MiB Hash-Delta, `system_settings` 영속화, Non-LVM `FS_FREEZE`, 소유권 충돌 승인 API |
 | v1.2 | 2026-12-07 | Platform Team | Windows WinRM 병렬 GZip 전송(`os.pwrite`) & Disk2vhd 부트 파티션 캡처, 16단계 실시간 진척율 리포터, Harvester 동적 리소스 조회·2시간+ 직접 업로드·`UploadFailed` 자동 복구·`resources.limits`·Windows VirtIO 이미지 설정화, Direct 1-Pass / 2-Stage Cutover, Celery 24h visibility / PID Lease / 40s 하트비트 / `000001.manifest.json` 재개, Step 16 Staging 자동 정리 |
 | v1.3 | 2026-12-09 | Platform Team | 다중 Infinitystack 클러스터(`infinitystack_endpoints`), NIC 6종, Windows VSS Writer `is_vss_writer_healthy()`(`[5]/No error`), SMB 직접 스테이징, 스테이징 공간 최적화 3종, 비커스텀 내장 스크립트 자동 업그레이드 |
-| **v1.4** | **2026-12-18** *(2026-12-23 최신화)* | **Platform Team** | **보호그룹(Protection Group / Wave) 오케스트레이터(`protection_group_runner.py`, `protection_groups.py`) & 매핑 프로파일 일괄 Plan(`mapping_profiles.py`, `MappingProfile`/`ProtectionGroup`/`ProtectionGroupMember`), 대용량 디스크(`>= 300 GiB`) 스테이징 오프라인 자동 볼륨 축소(`disk_shrink.py`, `qemu-nbd`/`ntfsresize`/`resize2fs`/`parted`/`sgdisk -e`, `사용량 + 30%`, `Dockerfile` 및 `docker-compose.yml` NBD 구성), 독립 이미지 마이그레이션(`image_migrations.py`, `worker/image_migration.py`, 8 MiB 청크 업로드 + Nginx 64m), Harvester URL Download 우선 등록(`harvester_image_import_mode`) & Longhorn `validator.longhorn.io` SHA-512 체크섬 호환, 백업 300 GiB / VM 볼륨 500 GiB 가드레일 & Retry 스테이징 자원 자동 회수(`reclaim_job_retry_staging_resources`), Windows 공통 PowerShell Executor(`WindowsPowerShellExecutor`, `strict`/이중 승인 `poc_bypass`/`SOURCE_POWERSHELL_POLICY_BLOCKED`) & Disk2vhd `-c` 폴백·순수 `.NET DriveInfo`·`PSModulePath` 복원·`mountvol.exe` 부트 파티션 마운트·UTF-8 진단·VHDX 경로 재개, UI(`ProtectionGroupsView.vue`, `ImageMigrationView.vue`, `SearchableSelect.vue`, `BrandLogo.vue` 종이비행기 CI, 다크모드 대비 개선); *(2026-12-21~23)* 2-Tier 오프라인 축소·재구성 엔진(`_preclean_ntfs_staging_partition`, `rebuild_qcow2_to_target_size` — `wimlib-imagex`/`rsync`로 Windows NTFS 및 Linux XFS 포함 목표 크기 보장), `DiskPolicySchema` `auto_shrink_*`·`shrink_failure_policy`(`fail_fast` 기본 / `fallback_original`) 정식 영속화, Precheck `shrink_runtime` 진단, `PVC >= actual virtualSize` 불변식, 내부 운영 상수·변수 24종 `runtime_settings.py`·`Settings` UI 전면 노출, `LoginView.vue` 소버린(Sovereign) HCI 개편 및 GlideStack 종이비행기 CI 합성** |
+| **v1.4** | **2026-12-18** *(2026-12-23 최종)* | **Platform Team** | **보호그룹(Protection Group / Wave) 오케스트레이터(`protection_group_runner.py`, `protection_groups.py`) & 매핑 프로파일 일괄 Plan(`mapping_profiles.py`, `MappingProfile`/`ProtectionGroup`/`ProtectionGroupMember`), 대용량 디스크(`>= 300 GiB`) 2-Tier 스테이징 오프라인 자동 볼륨 축소·재구성(`disk_shrink.py`, `wimlib-imagex`/`rsync`, Windows NTFS·Linux XFS 지원), 독립 이미지 마이그레이션(`image_migrations.py`, `worker/image_migration.py`, 8 MiB 청크 업로드 + Nginx 64m), Harvester URL Download 우선 등록(`harvester_image_import_mode`) & Longhorn `validator.longhorn.io` SHA-512 체크섬 호환, 백업 300 GiB / VM 볼륨 500 GiB 가드레일 & Retry 스테이징 자원 자동 회수(`reclaim_job_retry_staging_resources`), Windows 공통 PowerShell Executor(`WindowsPowerShellExecutor`, `strict`/이중 승인 `poc_bypass`/`SOURCE_POWERSHELL_POLICY_BLOCKED`) & Disk2vhd 안정화, UI(`ProtectionGroupsView.vue`, `ImageMigrationView.vue`, `SearchableSelect.vue`, `BrandLogo.vue` 종이비행기 CI, `LoginView.vue` `Infinitystack(소버린 HCI)` 히어로 개편); *(2026-12-21~23)* `DiskPolicySchema` `auto_shrink_*`·`shrink_failure_policy`(`fail_fast` 기본 / `fallback_original`), Precheck `shrink_runtime` 진단, `PVC >= actual virtualSize` 불변식, 내부 운영 상수·변수 30종 `runtime_settings.py`·`Settings` UI 전면 노출, Windows VSS Partition Classification Engine(`classify_windows_partition`)·Volume GUID 직접 VSS 생성·`VSS_ACCESS_DENIED`/`VSS_INSUFFICIENT_STORAGE` Non-Retryable 가드·Job 단위 스냅샷 정리(`vss.py`·`discovery.py`·`orchestrator.py`), Disk2vhd 인수 정규화(`normalize_disk2vhd_arguments`)·8대 지표 Multi-Metric Stall Detection(`evaluate_multi_metric_stall`)·설정 가능 타임아웃(15s/300s/900s/3600s/120s)·비-원본 물리 디스크 임시 저장소 선택(`select_temp_storage_drive`)·Job 시작 시각 기준 VSS 이벤트 상관 분석(`filter_vss_events_for_job`)·Partial VHDX 라이프사이클(`replication.py`·`script_registry.py`)** |
 
 ---
 
@@ -128,12 +128,19 @@ flowchart LR
 - 실행 형식: `powershell.exe -NoLogo -NoProfile -NonInteractive [-ExecutionPolicy Bypass] -File $s` (기존 `& $s` 제거, Base64 전송 + 임시 `.b64`/`.ps1` `finally` 무조건 삭제, 정확한 `$LASTEXITCODE` 반환, UTF-8 BOM + CP949 디코딩).
 - `PSSecurityException` / `UnauthorizedAccess` 감지 시 Non-Retryable **`SOURCE_POWERSHELL_POLICY_BLOCKED`**로 분류.
 
-### 6.2 Disk2vhd 분리 실행기 (`replication.py`, `script_registry.py`)
-- 미지원 `-accepteula` 인자 제거, WinRM 런처 및 분리 프로세스에서 `HKCU` + `HKEY_USERS\.DEFAULT` EULA 레지스트리 설정(언로드된 hive `ERROR_KEY_DELETED` 예외 방어).
-- `Win32_Process.Create` 분리 프로세스 시작 시 `PSModulePath` 복원 및 `Storage` 모듈 로드 실패(`CouldNotAutoloadMatchingModule`) 대비 순수 `.NET [IO.DriveInfo]::GetDrives()` 기반 여유 NTFS 드라이브 자동 선택·명시 볼륨 폴백.
-- `System Reserved`/EFI 부트 파티션 보존을 위해 `Storage` cmdlet 실패 시 네이티브 `mountvol.exe` 임시 마운트 폴백 추가.
-- 20초 내 `Disk2Vhd` Usage 팝업 조기 감지 또는 180초 stall 시 `-c` 직접 복사 모드 자동 폴백, UTF-8 오류 출력 및 `[ExceptionType / FQID @L<line>]` 진단 기록.
-- Windows VHDX 재개 시 `_resolve_existing_staged_generation()` / `_infer_disk_image_format()`으로 `.vhdx` 포맷을 정확히 복원.
+### 6.2 Windows VSS Partition Classification & Volume GUID 엔진 (`discovery.py`, `vss.py`, `orchestrator.py`)
+- **Partition Classification Engine (`classify_windows_partition`)**: `Win32_Volume` 조인을 통해 `EFI`, `MSR`, `SYSTEM_RESERVED`(`SystemVolume=True, BootVolume=False` 예: 47.03 MB), `RECOVERY`, `OS`, `DATA`, `NETWORK_OR_NON_FIXED`(`DriveType != 3`) 7종으로 분류하고 `disk_metadata`에 `volume_guids`·`classified_partitions`·`drive_letters`(`C:` 최우선)를 저장.
+- **전용 시스템 예약 파티션 분리 및 부팅 정보 보존**: `SYSTEM_RESERVED`/`EFI`/`MSR`/`RECOVERY`/네트워크 드라이브는 `Win32_ShadowCopy.Create` 대상에서 제외(`strategy=SYSTEM_PARTITION_COPY`)해 `ReturnValue=6`을 원천 차단하며, 복제 단계에서는 부트 파티션(MBR/GPT, Active, Boot Manager, BCD)을 누락 없이 보존.
+- **Volume GUID 직접 VSS 생성 & 상세 진단**: OS/Data 고정 NTFS 볼륨은 임시 드라이브 문자(`Z:`) 없이 **`Volume GUID` (`\\?\Volume{...}\`)**로 `Invoke-CimMethod Win32_ShadowCopy.Create`를 호출하며, 실패 시 `VolumeGUID`, `DriveLetter`, `PartitionType`, `Context`, `ReturnValue`, `HRESULT`, `ExecUser`(`whoami`), `CorrelationID`(`job.trace_id`)를 모두 기록.
+- **Non-Retryable 가드 & Job 단위 정리**: `VSS_ACCESS_DENIED`(`ReturnValue=1`/`0x80070005`) 및 `VSS_INSUFFICIENT_STORAGE`(`ReturnValue=6`)는 `NON_RETRYABLE_ERROR_CODES`에 등록해 자동 재시도를 차단(일시 경합 `7/9/10/12`만 재시도). 다중 디스크 스냅샷 중 실패 시 해당 Job이 생성한 `shadow_id`만 `/Shadow='{shadow_id}'`로 정리하며 기존 백업 스냅샷·원본 파티션/ACL/UAC는 일절 변경하지 않음.
+
+### 6.3 Disk2vhd 분리 실행기 & Multi-Metric Stall Detection (`replication.py`, `script_registry.py`)
+- **인수 정규화 (`REP-001`, `normalize_disk2vhd_arguments`)**: 드라이브 경로 정규화(`c:\` → `C:`), 플래그(`-c`/`-h`) 선두 배치, 대소문자 무시 중복 제거(`Z: Z: C:` 행 원천 차단), `.vhdx` 출력 경로 검증.
+- **8대 지표 Multi-Metric Stall Detection (`REP-002`, `evaluate_multi_metric_stall`)**: `VHDX Length`, `LastWriteTimeUtc`, `ReadTransferCount`, `WriteTransferCount`, `ReadOperationCount`, `WriteOperationCount`, `TotalProcessorTime`, `HasExited`를 종합 감시. 모든 지표가 정체된 경우에만 무진행 타이머를 누적하고 경고(`900s`) → 타임아웃(`3600s`) → 최종 재확인(`120s`) 후 종료하며, 전체 상한(`28800s`)으로 CPU 단독 무한 루프 방지.
+- **비-원본 물리 디스크 임시 저장소 선택 (`REP-004`, `select_temp_storage_drive`)**: 로컬 캡처 시 현재 복제 대상이 아닌 다른 물리 디스크의 고정 NTFS 드라이브를 최우선 선택(`C:` 캡처 시 `D:\P2VTemp`, `D:` 캡처 시 `C:\P2VTemp`)해 `-c` 자기 캡처 정체 방지.
+- **Job 시작 시각 기준 VSS 이벤트 상관 분석 (`REP-005`, `filter_vss_events_for_job`)**: `StartTime = $jobStartedLocal` 필터로 현재 Job 시작 이후 VSS 이벤트(`EventID`, `ProviderName`, `HRESULT`)만 수집해 과거 VSS 오류 오판 차단.
+- **Partial VHDX 라이프사이클 (`REP-006`)**: 정상 종료(`ExitCode=0`) 및 SHA-256 검증 전 완료/업로드 금지, 매 시도 전 미검증 `.partial.vhdx` 초기화, 실패 시 `finally`에서 해당 Job 소유 `.partial.vhdx`·임시 마운트만 자동 정리(`disk2vhd_preserve_partial_on_failure=true` 시 관리자 진단용 보존).
+- **기존 내성 기능 유지**: `-accepteula` 제거, `HKCU`/`HKU\.DEFAULT` EULA, `PSModulePath` 복원, `mountvol.exe` EFI/System Reserved 마운트, 20초 Usage 팝업 감지 시 `-c` 폴백, VHDX 재개 경로 복원.
 
 ## 7. 독립 이미지 마이그레이션 & Harvester 고속 연동 (`image_migrations.py`, `harvester/client.py`)
 
@@ -159,8 +166,14 @@ flowchart LR
 | `DISK_AUTO_SHRINK_HEADROOM_PCT` | `30` | 실제 사용량 대비 여유율 (`%`, 10~100) |
 | `DISK_AUTO_SHRINK_DROP_TRAILING_RECOVERY` | `true` | 축소를 가로막는 뒤쪽 Windows Recovery/OEM 파티션 스테이징 복사본 정리 허용 |
 | `DISK_AUTO_SHRINK_FAILURE_POLICY` | `fail_fast` | 축소 실패 시 기본 정책 (`fail_fast`: 2 TB 등록 차단 중단 / `fallback_original`: 원본 크기 폴백) |
+| `DISK2VHD_POLL_INTERVAL_SECONDS` | `15` | Disk2vhd Multi-Metric Stall 감시 폴링 간격 (초) |
+| `DISK2VHD_STARTUP_GRACE_SECONDS` | `300` | Disk2vhd 초기 VHDX 파일 생성 대기 유예 시간 (초) |
+| `DISK2VHD_STALL_WARNING_SECONDS` | `900` | Multi-Metric 무진행 경고 임계치 (초) |
+| `DISK2VHD_STALL_TIMEOUT_SECONDS` | `3600` | Multi-Metric 무진행 타임아웃 임계치 (초) |
+| `DISK2VHD_FINAL_RECHECK_SECONDS` | `120` | Stall 확정 전 최종 재확인 대기 시간 (초) |
+| `DISK2VHD_PRESERVE_PARTIAL_ON_FAILURE` | `false` | 실패 시 미검증 `.partial.vhdx` 관리자 진단 보존 여부 |
 
-> **전 설정 항목 UI 노출 (`runtime_settings.py`, `dashboard.py`, `App.vue`)**: 위 변수를 포함해 `config.py`의 모든 운영 상수·변수(총 24종 추가: 자동 축소 기본 5종, QCOW2/Staging TTL/LVM COW/Chunk/Hash-Delta 5종, Windows Disk2vhd/VirtIO/PowerShell 7종, Harvester Poll/CA/Worker Lease/Agent 포트·하트비트/Cutover TTL/JWT TTL/Backoff 7종)가 PostgreSQL `system_settings`에 영속 저장되며 `Settings` 화면에서 직접 조회·수정할 수 있다.
+> **전 설정 항목 UI 노출 (`runtime_settings.py`, `dashboard.py`, `App.vue`)**: 위 변수를 포함해 `config.py`의 모든 운영 상수·변수(총 30종 추가: 자동 축소 기본 5종, Disk2vhd 타임아웃·Partial 보존 6종, QCOW2/Staging TTL/LVM COW/Chunk/Hash-Delta 5종, Windows Disk2vhd/VirtIO/PowerShell 7종, Harvester Poll/CA/Worker Lease/Agent 포트·하트비트/Cutover TTL/JWT TTL/Backoff 7종)가 PostgreSQL `system_settings`에 영속 저장되며 `Settings` 화면에서 직접 조회·수정할 수 있다.
 
 ### 8.2 호스트 NBD 준비 및 Docker 재빌드 절차
 `backend/Dockerfile`에 `ntfs-3g`, `e2fsprogs`, `parted`, `gdisk`, `util-linux`, `kmod`, `kpartx`, `wimtools`, `xfsprogs`, `xfsdump`, `dosfstools`, `rsync`가 포함되며 `p2v-worker`는 `/dev:/dev`, `/lib/modules:/lib/modules:ro` 및 `privileged: true`로 실행된다(컨테이너 내부에서 `/dev/nbd*` 미존재 시 `modprobe nbd max_part=16` 자동 시도).
@@ -187,7 +200,9 @@ docker exec p2v-worker which ntfsresize resize2fs parted sgdisk
   - `test_disk_shrink.py` (14건): 300 GiB 임계치, 2 TB(130 GiB 사용) → 169 GiB 산정, 수동 오버라이드/500 GiB 상한, `parted`/`ntfsresize`/`resize2fs` 파서, XFS 안전 폴백, NTFS + Recovery 정리 모의 축소, Orchestrator PVC 크기 일치 및 축소 스킵 시 실제 가상 크기 폴백(방안 A), `modprobe nbd max_part=16` 자동 로드, dirty NTFS(`ntfsfix -d` + `--force --force`) 및 `kpartx` 파티션 매핑 폴백, **Tier 2 Windows NTFS 2 TB → 169 GiB `wimlib-imagex` 재구성**, **Tier 2 Linux XFS 2 TB → 169 GiB `mkfs.xfs + rsync` 재구성**, `get_shrink_runtime_diagnostics()` 런타임 진단.
   - `test_protection_groups_and_bulk_plans.py`: `MappingProfile` CIDR 서브넷 자동 매핑, 일괄 Plan 생성, `ProtectionGroup` Tier 순차/동시성 2 제한/`PAUSE_ON_FAILURE`/`CONTINUE_OTHERS`, 모의 VM 정리(운영 VM 보호).
   - `test_windows_powershell_executor.py`: `strict`/이중 승인 `poc_bypass`, `SOURCE_POWERSHELL_POLICY_BLOCKED`, 임시 파일 `finally` 삭제, 한글 CP949/UTF-8 BOM, VSS 회귀.
-  - `test_windows_async_capture.py`: Disk2vhd `-c`/`mountvol.exe`/`.NET DriveInfo`, URL Download 우선, Longhorn SHA-512 체크섬, 500 GiB 상한.
+  - `test_windows_vss_classification.py` (6건): 47.03 MB 시스템 예약 파티션(`SystemVolume=True, BootVolume=False`) `SYSTEM_PARTITION_COPY` 분리, `EFI`/`MSR`/`SYSTEM_RESERVED`/`RECOVERY`/`OS`/`DATA`/네트워크 7종 분류, `C:` 우선 및 스테일 `Z:` 배제, `VSS_ACCESS_DENIED`·`VSS_INSUFFICIENT_STORAGE` Non-Retryable 및 `CorrelationID`/Volume GUID 진단, `ReturnValue=9` 자동 재시도.
+  - `test_windows_replication_engine.py` (5건): `REP-001` 중복 `Z: Z: C:` 인수 정규화, `REP-002` 파일 크기 불변+I/O 진행 시 오탐 방지·900s 경고·3600s 타임아웃·28800s 상한, `REP-004` 비-원본 물리 디스크(`D:`) 임시 저장소 자동 선택, `REP-005` Job 시작 시각 이후 VSS 이벤트 상관 필터링.
+  - `test_windows_async_capture.py` (10건): Disk2vhd `-c`/`mountvol.exe`/`.NET DriveInfo`, URL Download 우선, Longhorn SHA-512 체크섬, 500 GiB 상한.
 - **프론트엔드 감사 및 빌드**:
   - `python3 .agents/skills/krds-a11y-audit/scripts/check_krds.py frontend` → `ERRORS: 0`
   - `cd frontend && npm run build` → 프로덕션 번들 무오류 생성
