@@ -132,24 +132,38 @@ class GuestAdaptationEngine:
         tmp_work_path = f"{work_image_path}.partial"
 
         _emit(15.0, 0.0, "copying_work_image")
-        copied_bytes = 0
-        t_copy = time.monotonic()
-        with open(source_generation_path, "rb") as src_f, open(tmp_work_path, "wb") as dst_f:
-            while True:
-                buf = src_f.read(8 * 1024 * 1024)
-                if not buf:
-                    break
-                dst_f.write(buf)
-                copied_bytes += len(buf)
-                if progress_callback is not None:
-                    elapsed = max(time.monotonic() - t_copy, 0.05)
-                    spd = (copied_bytes / (1024 * 1024)) / elapsed
-                    copy_pct = min(100.0, (copied_bytes / src_size) * 100.0)
-                    _emit(15.0 + copy_pct * 0.50, spd, "copying_work_image")
-            dst_f.flush()
-            os.fsync(dst_f.fileno())
-        os.replace(tmp_work_path, work_image_path)
-        _emit(66.0, 0.0, "adapting_guest")
+        used_hardlink = False
+        if settings.execution_mode == "production":
+            # Zero-copy hardlink on the same staging filesystem avoids duplicating 200+ GB VHDX/RAW images
+            # during read-only inspection/manifest adaptation (prevents [Errno 28] No space left on device).
+            try:
+                if os.path.exists(work_image_path):
+                    os.remove(work_image_path)
+                os.link(source_generation_path, work_image_path)
+                used_hardlink = True
+                _emit(66.0, 0.0, "adapting_guest")
+            except OSError:
+                used_hardlink = False
+
+        if not used_hardlink:
+            copied_bytes = 0
+            t_copy = time.monotonic()
+            with open(source_generation_path, "rb") as src_f, open(tmp_work_path, "wb") as dst_f:
+                while True:
+                    buf = src_f.read(8 * 1024 * 1024)
+                    if not buf:
+                        break
+                    dst_f.write(buf)
+                    copied_bytes += len(buf)
+                    if progress_callback is not None:
+                        elapsed = max(time.monotonic() - t_copy, 0.05)
+                        spd = (copied_bytes / (1024 * 1024)) / elapsed
+                        copy_pct = min(100.0, (copied_bytes / src_size) * 100.0)
+                        _emit(15.0 + copy_pct * 0.50, spd, "copying_work_image")
+                dst_f.flush()
+                os.fsync(dst_f.fileno())
+            os.replace(tmp_work_path, work_image_path)
+            _emit(66.0, 0.0, "adapting_guest")
 
         changes: List[Dict[str, Any]] = []
         warnings: List[str] = []

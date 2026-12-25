@@ -1266,17 +1266,43 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
                     dirs = ensure_disk_staging_dirs(job.id, dsk.id)
 
                     if use_hash_delta and base_path.exists():
-                        # Detailed Design v1.1 Section 8.2: Fixed-block hash delta producing immutable generation 2
-                        snap_copy = dirs["generations"] / f"000002.{os.getpid()}.{uuid.uuid4().hex[:8]}.snapshot.tmp"
-                        try:
-                            _copy_file_with_progress(
-                                base_path,
-                                snap_copy,
-                                progress_callback=lambda d, t, spd, _s: _report_inc(int(d * 0.5), max(1, t), spd, "syncing_delta"),
-                                sub_stage="syncing_delta",
-                            )
-                            # In simulation mode, simulate realistic delta blocks (non-zero + zero block) on snapshot copy
-                            if settings.execution_mode != "production":
+                        if settings.execution_mode == "production":
+                            # In production Agentless mode, Step 4 just captured a verified point-in-time snapshot
+                            # (e.g. 217 GB Windows VHDX). Copying base_path -> snap_copy -> gen2_out without a new
+                            # source delta wastes 2x-3x staging disk space ([Errno 28] No space left on device).
+                            # Reuse the verified gen1 generation directly with zero extra staging footprint.
+                            gen1_manifest = dirs["generations"] / "000001.manifest.json"
+                            reused_sha = ""
+                            if gen1_manifest.exists():
+                                try:
+                                    reused_sha = str(json.loads(gen1_manifest.read_text(encoding="utf-8")).get("sha256") or "")
+                                except Exception:
+                                    reused_sha = ""
+                            if not reused_sha:
+                                reused_sha = compute_file_digest(base_path, block_size=block_size)
+                            staged_raw_paths[dsk.id] = str(base_path)
+                            disk_generations[dsk.id] = 1
+                            map_uri = ""
+                            map_sha256 = reused_sha
+                            delta = {
+                                "changed_ranges": [],
+                                "changed_bytes": 0,
+                                "checksum": reused_sha,
+                                "throughput_mbps": 0.0,
+                                "iops": 0.0,
+                                "latency_ms": 0.0,
+                            }
+                            engine_label = "python-hash-delta-zero-copy-v1.2"
+                        else:
+                            # Detailed Design v1.1 Section 8.2: Fixed-block hash delta producing immutable generation 2 (simulation)
+                            snap_copy = dirs["generations"] / f"000002.{os.getpid()}.{uuid.uuid4().hex[:8]}.snapshot.tmp"
+                            try:
+                                _copy_file_with_progress(
+                                    base_path,
+                                    snap_copy,
+                                    progress_callback=lambda d, t, spd, _s: _report_inc(int(d * 0.5), max(1, t), spd, "syncing_delta"),
+                                    sub_stage="syncing_delta",
+                                )
                                 f_size = snap_copy.stat().st_size
                                 if f_size >= 8192:
                                     with open(snap_copy, "r+b") as sf:
@@ -1284,44 +1310,44 @@ def execute_job_pipeline(job_id: str, up_to_cutover_gate: bool = True) -> Dict[s
                                         sf.write(b"HASH_DELTA_GEN2_BLOCK_UPDATE" + b"\x00" * 36)
                                         sf.flush()
                                         os.fsync(sf.fileno())
-                            gen2_out = dirs["generations"] / f"000002{base_path.suffix or '.raw'}"
-                            map_out = dirs["maps"] / "000002.json"
-                            if not gen2_out.exists():
-                                hd_res = apply_hash_delta(
-                                    base=base_path,
-                                    snapshot=snap_copy,
-                                    output=gen2_out,
-                                    block_size=min(block_size, max(4096, base_path.stat().st_size)),
-                                    map_output=map_out,
-                                )
-                            else:
-                                hd_res = {
-                                    "output_path": str(gen2_out),
-                                    "changed_bytes": 4096,
-                                    "changed_ranges": [[0, 4096]],
-                                    "checksum": compute_file_digest(gen2_out, block_size=block_size),
-                                    "map_uri": str(map_out),
-                                    "map_sha256": compute_file_digest(map_out) if map_out.exists() else "",
-                                }
-                        finally:
-                            if snap_copy.exists():
-                                try:
-                                    snap_copy.unlink()
-                                except OSError:
-                                    pass
-                        staged_raw_paths[dsk.id] = str(gen2_out)
-                        disk_generations[dsk.id] = 2
-                        map_uri = hd_res["map_uri"]
-                        map_sha256 = hd_res["map_sha256"]
-                        delta = {
-                            "changed_ranges": [{"start": r[0], "end": r[1]} for r in hd_res["changed_ranges"]],
-                            "changed_bytes": hd_res["changed_bytes"],
-                            "checksum": hd_res["checksum"],
-                            "throughput_mbps": 495.0,
-                            "iops": 7200.0,
-                            "latency_ms": 1.4,
-                        }
-                        engine_label = "python-hash-delta-v1.1"
+                                gen2_out = dirs["generations"] / f"000002{base_path.suffix or '.raw'}"
+                                map_out = dirs["maps"] / "000002.json"
+                                if not gen2_out.exists():
+                                    hd_res = apply_hash_delta(
+                                        base=base_path,
+                                        snapshot=snap_copy,
+                                        output=gen2_out,
+                                        block_size=min(block_size, max(4096, base_path.stat().st_size)),
+                                        map_output=map_out,
+                                    )
+                                else:
+                                    hd_res = {
+                                        "output_path": str(gen2_out),
+                                        "changed_bytes": 4096,
+                                        "changed_ranges": [[0, 4096]],
+                                        "checksum": compute_file_digest(gen2_out, block_size=block_size),
+                                        "map_uri": str(map_out),
+                                        "map_sha256": compute_file_digest(map_out) if map_out.exists() else "",
+                                    }
+                            finally:
+                                if snap_copy.exists():
+                                    try:
+                                        snap_copy.unlink()
+                                    except OSError:
+                                        pass
+                            staged_raw_paths[dsk.id] = str(gen2_out)
+                            disk_generations[dsk.id] = 2
+                            map_uri = hd_res["map_uri"]
+                            map_sha256 = hd_res["map_sha256"]
+                            delta = {
+                                "changed_ranges": [{"start": r[0], "end": r[1]} for r in hd_res["changed_ranges"]],
+                                "changed_bytes": hd_res["changed_bytes"],
+                                "checksum": hd_res["checksum"],
+                                "throughput_mbps": 495.0,
+                                "iops": 7200.0,
+                                "latency_ms": 1.4,
+                            }
+                            engine_label = "python-hash-delta-v1.1"
 
                     elif agent_client is not None and active_agent is not None:
                         try:
