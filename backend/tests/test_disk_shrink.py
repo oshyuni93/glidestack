@@ -322,7 +322,7 @@ def test_offline_shrink_ntfs_dirty_flag_and_kpartx_fallback():
     assert res.target_partition == "/dev/mapper/nbd0p2"
     assert ["kpartx", "-av", "/dev/nbd0"] in executed
     assert ["kpartx", "-d", "/dev/nbd0"] in executed
-    assert ["ntfsfix", "-d", "/dev/mapper/nbd0p2"] in executed
+    assert ["ntfsfix", "-b", "-d", "/dev/mapper/nbd0p2"] in executed
     # Verify actual ntfsresize shrink used double --force after ntfsfix retry
     assert any(
         c[0] == "ntfsresize" and c.count("--force") == 2 and "--size" in c

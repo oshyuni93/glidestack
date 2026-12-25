@@ -397,6 +397,20 @@ def _find_free_nbd_device() -> Optional[str]:
     return found[0] if found else None
 
 
+def _disconnect_nbd_and_wait(nbd_dev: str, timeout_s: float = 20.0) -> None:
+    """Disconnect a qemu-nbd device and wait until /sys/block/nbdX/pid disappears so
+    the background qemu-nbd process has fully flushed and released its QCOW2 file lock.
+    """
+    _run_cmd(["qemu-nbd", f"--disconnect={nbd_dev}"], timeout=60)
+    pid_file = f"/sys/block/{os.path.basename(nbd_dev)}/pid"
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if not os.path.isfile(pid_file):
+            break
+        time.sleep(0.25)
+    time.sleep(0.3)
+
+
 def _preclean_ntfs_staging_partition(part_node: str) -> List[str]:
     """Remove regenerable Windows swap/hibernation files on the STAGING copy only.
 
@@ -467,7 +481,7 @@ def _shrink_qcow2_tier1_inplace(
                 pass
 
     # 1. Inspect current virtual size
-    rc_info, out_info, err_info = _run_cmd(["qemu-img", "info", "--output=json", qcow2_path], timeout=60)
+    rc_info, out_info, err_info = _run_cmd(["qemu-img", "info", "-U", "--output=json", qcow2_path], timeout=60)
     if rc_info != 0:
         return DiskShrinkResult(
             attempted=False,
@@ -657,9 +671,9 @@ def _shrink_qcow2_tier1_inplace(
             )
             if rc_ni != 0:
                 # VSS / Disk2vhd captures often leave the NTFS dirty bit or journal set on the staging copy.
-                # Clear dirty flag via ntfsfix -d (staging copy only) and retry with --force --force.
+                # Clear dirty flag & bad-cluster markers via ntfsfix -b -d (staging copy only) and retry with --force --force.
                 if shutil.which("ntfsfix") is not None:
-                    _run_cmd(["ntfsfix", "-d", target_part_node], timeout=120)
+                    _run_cmd(["ntfsfix", "-b", "-d", target_part_node], timeout=120)
                 rc_ni2, out_ni2, err_ni2 = _run_cmd(
                     ["ntfsresize", "--info", "--force", "--force", "--no-action", target_part_node],
                     timeout=600,
@@ -668,11 +682,12 @@ def _shrink_qcow2_tier1_inplace(
                     rc_ni, out_ni, err_ni = rc_ni2, out_ni2, err_ni2
                     ntfs_double_force = True
             if rc_ni != 0:
+                diag_tail = (err_ni or out_ni).strip()[-320:]
                 return DiskShrinkResult(
                     attempted=True,
                     shrunk=False,
                     skipped=True,
-                    reason=f"ntfsresize --info failed (rc={rc_ni}): {(err_ni or out_ni).strip()[:240]}",
+                    reason=f"ntfsresize --info failed (rc={rc_ni}): {diag_tail}",
                     original_virtual_bytes=orig_vsize,
                     final_virtual_bytes=orig_vsize,
                     filesystem_type=fs_type,
@@ -879,8 +894,7 @@ def _shrink_qcow2_tier1_inplace(
     finally:
         if used_kpartx and shutil.which("kpartx") is not None:
             _run_cmd(["kpartx", "-d", nbd_dev], timeout=30)
-        _run_cmd(["qemu-nbd", f"--disconnect={nbd_dev}"], timeout=60)
-        time.sleep(0.5)
+        _disconnect_nbd_and_wait(nbd_dev)
 
     # Shrink QCOW2 virtual size
     _emit(85, "shrink_qemu_img_resize")
@@ -910,8 +924,7 @@ def _shrink_qcow2_tier1_inplace(
             try:
                 _run_cmd(["sgdisk", "-e", nbd_dev], timeout=60)
             finally:
-                _run_cmd(["qemu-nbd", f"--disconnect={nbd_dev}"], timeout=60)
-                time.sleep(0.3)
+                _disconnect_nbd_and_wait(nbd_dev)
 
     _emit(100, "shrink_completed")
     return DiskShrinkResult(
@@ -986,7 +999,7 @@ def rebuild_qcow2_to_target_size(
             except Exception:
                 pass
 
-    rc_info, out_info, err_info = _run_cmd(["qemu-img", "info", "--output=json", qcow2_path], timeout=60)
+    rc_info, out_info, err_info = _run_cmd(["qemu-img", "info", "-U", "--output=json", qcow2_path], timeout=60)
     if rc_info != 0:
         return DiskShrinkResult(
             attempted=False,
@@ -1547,11 +1560,10 @@ def rebuild_qcow2_to_target_size(
         if src_kpartx and shutil.which("kpartx") is not None:
             _run_cmd(["kpartx", "-d", src_nbd], timeout=30)
         if dst_connected:
-            _run_cmd(["qemu-nbd", f"--disconnect={dst_nbd}"], timeout=60)
+            _disconnect_nbd_and_wait(dst_nbd)
         if src_connected:
-            _run_cmd(["qemu-nbd", f"--disconnect={src_nbd}"], timeout=60)
+            _disconnect_nbd_and_wait(src_nbd)
         shutil.rmtree(tmp_dir, ignore_errors=True)
-        time.sleep(0.5)
 
     # Verify rebuilt QCOW2 integrity and replace target image atomically
     _emit(92, "rebuild_verify_qcow2")
