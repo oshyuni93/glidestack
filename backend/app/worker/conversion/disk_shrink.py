@@ -24,6 +24,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -397,23 +398,60 @@ def _find_free_nbd_device() -> Optional[str]:
     return found[0] if found else None
 
 
-def _disconnect_nbd_and_wait(nbd_dev: str, qcow2_path: Optional[str] = None, timeout_s: float = 30.0) -> None:
-    """Disconnect a qemu-nbd device and wait until both /sys/block/nbdX/pid disappears
-    AND QEMU confirms the write lock on `qcow2_path` is fully released (prevents Tier 1 -> Tier 2 race).
-    """
+def _kill_lingering_qemu_nbd(nbd_dev: str, qcow2_path: Optional[str] = None) -> None:
+    """Terminate any lingering qemu-nbd process still holding `nbd_dev` or `qcow2_path`."""
+    pids: List[int] = []
+    pid_file = f"/sys/block/{os.path.basename(nbd_dev)}/pid"
+    if os.path.isfile(pid_file):
+        try:
+            with open(pid_file, "r", encoding="utf-8") as f:
+                p = int(f.read().strip())
+                if p > 1:
+                    pids.append(p)
+        except Exception:
+            pass
+    for cmdline_path in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            with open(cmdline_path, "rb") as f:
+                raw = f.read().decode("utf-8", errors="ignore")
+            if "qemu-nbd" not in raw:
+                continue
+            if nbd_dev in raw or (qcow2_path and qcow2_path in raw):
+                p = int(cmdline_path.split("/")[2])
+                if p > 1 and p not in pids:
+                    pids.append(p)
+        except Exception:
+            continue
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        alive: List[int] = []
+        for p in pids:
+            try:
+                os.kill(p, sig)
+                alive.append(p)
+            except OSError:
+                pass
+        if not alive:
+            break
+        time.sleep(1.0)
+
+
+def _disconnect_nbd_and_wait(nbd_dev: str, qcow2_path: Optional[str] = None, timeout_s: float = 15.0) -> None:
+    """Disconnect a qemu-nbd device and guarantee its process has exited and released the QCOW2 lock."""
     _run_cmd(["qemu-nbd", f"--disconnect={nbd_dev}"], timeout=60)
     pid_file = f"/sys/block/{os.path.basename(nbd_dev)}/pid"
-    deadline = time.time() + timeout_s
+    deadline = time.time() + min(timeout_s, 8.0)
     while time.time() < deadline:
         if not os.path.isfile(pid_file):
             break
         time.sleep(0.25)
-    if qcow2_path and os.path.isfile(qcow2_path):
-        while time.time() < deadline:
-            rc_lk, _, err_lk = _run_cmd(["qemu-img", "info", "--output=json", qcow2_path], timeout=30)
-            if rc_lk == 0 or "lock" not in (err_lk or "").lower():
-                break
-            time.sleep(0.5)
+    # If qemu-nbd is still lingering or holding the write lock on qcow2_path, terminate it cleanly
+    lock_still_held = os.path.isfile(pid_file)
+    if not lock_still_held and qcow2_path and os.path.isfile(qcow2_path):
+        rc_lk, _, err_lk = _run_cmd(["qemu-img", "info", "--output=json", qcow2_path], timeout=30)
+        if rc_lk != 0 and "lock" in (err_lk or "").lower():
+            lock_still_held = True
+    if lock_still_held:
+        _kill_lingering_qemu_nbd(nbd_dev, qcow2_path=qcow2_path)
     time.sleep(0.3)
 
 
@@ -1082,16 +1120,25 @@ def rebuild_qcow2_to_target_size(
             )
 
         rc_sc, _, err_sc = 1, "", ""
-        for _conn_try in range(6):
+        escaped_path = qcow2_path.replace(",", ",,")
+        for _conn_try in range(4):
+            # Use file.locking=off on read-only source open so advisory write-lock races cannot block Tier 2 rebuild
             rc_sc, _, err_sc = _run_cmd(
-                ["qemu-nbd", f"--connect={src_nbd}", "--read-only", "--format=qcow2", qcow2_path],
+                [
+                    "qemu-nbd",
+                    f"--connect={src_nbd}",
+                    "--read-only",
+                    "--image-opts",
+                    f"driver=qcow2,file.driver=file,file.filename={escaped_path},file.locking=off",
+                ],
                 timeout=60,
             )
             if rc_sc == 0:
                 break
-            if "lock" not in (err_sc or "").lower() or _conn_try == 5:
+            if "lock" not in (err_sc or "").lower() or _conn_try == 3:
                 break
-            time.sleep(2.0)
+            _kill_lingering_qemu_nbd(src_nbd, qcow2_path=qcow2_path)
+            time.sleep(1.5)
         if rc_sc != 0:
             return DiskShrinkResult(
                 attempted=True,
