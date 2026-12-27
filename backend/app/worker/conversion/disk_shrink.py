@@ -1432,7 +1432,23 @@ def rebuild_qcow2_to_target_size(
 
             wim_succeeded = False
             wim_err = ""
-            if shutil.which("wimlib-imagex") is not None:
+            # Check /tmp free space before writing an uncompressed intermediate .wim file (~size of source QCOW2).
+            # When free space is tight, skip intermediate .wim and stream directly via ntfs-3g + rsync (saves 100~250 GiB).
+            wim_space_ok = True
+            try:
+                src_qcow_bytes = os.path.getsize(qcow2_path) if os.path.isfile(qcow2_path) else 0
+                free_tmp_bytes = shutil.disk_usage(tmp_dir).free
+                need_wim_bytes = max(int(src_qcow_bytes * 1.25), int(target_bytes * 0.85))
+                if src_qcow_bytes > 0 and free_tmp_bytes < need_wim_bytes:
+                    wim_space_ok = False
+                    wim_err = (
+                        f"skipped intermediate wimlib capture due to low /tmp free space "
+                        f"({round(free_tmp_bytes / GIB, 1)} GiB free < {round(need_wim_bytes / GIB, 1)} GiB needed)"
+                    )
+            except OSError:
+                pass
+
+            if wim_space_ok and shutil.which("wimlib-imagex") is not None:
                 # Native NTFS block-to-WIM-to-NTFS transfer preserving 100% Windows ACLs, Reparse Points & ADS
                 wim_path = os.path.join(tmp_dir, "os_volume.wim")
                 rc_cap, out_cap, err_cap = _run_cmd(
