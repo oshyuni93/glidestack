@@ -397,9 +397,9 @@ def _find_free_nbd_device() -> Optional[str]:
     return found[0] if found else None
 
 
-def _disconnect_nbd_and_wait(nbd_dev: str, timeout_s: float = 20.0) -> None:
-    """Disconnect a qemu-nbd device and wait until /sys/block/nbdX/pid disappears so
-    the background qemu-nbd process has fully flushed and released its QCOW2 file lock.
+def _disconnect_nbd_and_wait(nbd_dev: str, qcow2_path: Optional[str] = None, timeout_s: float = 30.0) -> None:
+    """Disconnect a qemu-nbd device and wait until both /sys/block/nbdX/pid disappears
+    AND QEMU confirms the write lock on `qcow2_path` is fully released (prevents Tier 1 -> Tier 2 race).
     """
     _run_cmd(["qemu-nbd", f"--disconnect={nbd_dev}"], timeout=60)
     pid_file = f"/sys/block/{os.path.basename(nbd_dev)}/pid"
@@ -408,6 +408,12 @@ def _disconnect_nbd_and_wait(nbd_dev: str, timeout_s: float = 20.0) -> None:
         if not os.path.isfile(pid_file):
             break
         time.sleep(0.25)
+    if qcow2_path and os.path.isfile(qcow2_path):
+        while time.time() < deadline:
+            rc_lk, _, err_lk = _run_cmd(["qemu-img", "info", "--output=json", qcow2_path], timeout=30)
+            if rc_lk == 0 or "lock" not in (err_lk or "").lower():
+                break
+            time.sleep(0.5)
     time.sleep(0.3)
 
 
@@ -894,7 +900,7 @@ def _shrink_qcow2_tier1_inplace(
     finally:
         if used_kpartx and shutil.which("kpartx") is not None:
             _run_cmd(["kpartx", "-d", nbd_dev], timeout=30)
-        _disconnect_nbd_and_wait(nbd_dev)
+        _disconnect_nbd_and_wait(nbd_dev, qcow2_path=qcow2_path)
 
     # Shrink QCOW2 virtual size
     _emit(85, "shrink_qemu_img_resize")
@@ -1075,10 +1081,17 @@ def rebuild_qcow2_to_target_size(
                 duration_ms=int((time.time() - started) * 1000),
             )
 
-        rc_sc, _, err_sc = _run_cmd(
-            ["qemu-nbd", f"--connect={src_nbd}", "--read-only", "--format=qcow2", qcow2_path],
-            timeout=60,
-        )
+        rc_sc, _, err_sc = 1, "", ""
+        for _conn_try in range(6):
+            rc_sc, _, err_sc = _run_cmd(
+                ["qemu-nbd", f"--connect={src_nbd}", "--read-only", "--format=qcow2", qcow2_path],
+                timeout=60,
+            )
+            if rc_sc == 0:
+                break
+            if "lock" not in (err_sc or "").lower() or _conn_try == 5:
+                break
+            time.sleep(2.0)
         if rc_sc != 0:
             return DiskShrinkResult(
                 attempted=True,
@@ -1370,6 +1383,8 @@ def rebuild_qcow2_to_target_size(
                     duration_ms=int((time.time() - started) * 1000),
                 )
 
+            wim_succeeded = False
+            wim_err = ""
             if shutil.which("wimlib-imagex") is not None:
                 # Native NTFS block-to-WIM-to-NTFS transfer preserving 100% Windows ACLs, Reparse Points & ADS
                 wim_path = os.path.join(tmp_dir, "os_volume.wim")
@@ -1377,86 +1392,81 @@ def rebuild_qcow2_to_target_size(
                     ["wimlib-imagex", "capture", src_main_node, wim_path, "GlideStackOS", "--compress=none"],
                     timeout=7200,
                 )
-                if rc_cap != 0:
+                if rc_cap == 0:
+                    _emit(72, "rebuild_apply_ntfs_wim")
+                    rc_app, out_app, err_app = _run_cmd(
+                        ["wimlib-imagex", "apply", wim_path, "1", dst_main_node],
+                        timeout=7200,
+                    )
+                    if rc_app == 0:
+                        wim_succeeded = True
+                    else:
+                        wim_err = f"wimlib-imagex apply failed (rc={rc_app}): {(err_app or out_app).strip()[-240:]}"
+                else:
+                    wim_err = f"wimlib-imagex capture failed (rc={rc_cap}): {(err_cap or out_cap).strip()[-240:]}"
+                if os.path.exists(wim_path):
+                    try:
+                        os.remove(wim_path)
+                    except OSError:
+                        pass
+
+            if not wim_succeeded:
+                if shutil.which("ntfs-3g") is not None and shutil.which("rsync") is not None:
+                    # Fallback when wimlib-imagex is absent or rejected inconsistent/cross-linked source NTFS clusters:
+                    # Mount source NTFS read-only (force) and copy all files onto a freshly formatted clean target NTFS.
+                    src_mnt = os.path.join(tmp_dir, "src_mnt")
+                    dst_mnt = os.path.join(tmp_dir, "dst_mnt")
+                    os.makedirs(src_mnt, exist_ok=True)
+                    os.makedirs(dst_mnt, exist_ok=True)
+                    rc_ms, _, err_ms = _run_cmd(["ntfs-3g", "-o", "ro,force", src_main_node, src_mnt], timeout=120)
+                    if rc_ms != 0:
+                        rc_ms, _, err_ms = _run_cmd(["ntfs-3g", "-o", "ro", src_main_node, src_mnt], timeout=120)
+                    rc_md, _, err_md = _run_cmd(["ntfs-3g", "-o", "rw", dst_main_node, dst_mnt], timeout=120)
+                    if rc_ms != 0 or rc_md != 0:
+                        return DiskShrinkResult(
+                            attempted=True,
+                            shrunk=False,
+                            skipped=True,
+                            reason=f"Tier 2 rebuild: {wim_err}; ntfs-3g fallback mount failed: {(err_ms or err_md).strip()[:200]}",
+                            original_virtual_bytes=orig_vsize,
+                            final_virtual_bytes=orig_vsize,
+                            filesystem_type=fs_type,
+                            target_partition=src_main_node,
+                            duration_ms=int((time.time() - started) * 1000),
+                        )
+                    _emit(72, "rebuild_rsync_ntfs_fallback")
+                    rc_rs, out_rs, err_rs = _run_cmd(
+                        [
+                            "rsync", "-aHAX", "--numeric-ids", "--ignore-errors",
+                            "--exclude=/pagefile.sys", "--exclude=/hiberfil.sys", "--exclude=/swapfile.sys",
+                            f"{src_mnt}/", f"{dst_mnt}/",
+                        ],
+                        timeout=7200,
+                    )
+                    if rc_rs not in (0, 23, 24):
+                        return DiskShrinkResult(
+                            attempted=True,
+                            shrunk=False,
+                            skipped=True,
+                            reason=f"Tier 2 rebuild: {wim_err}; NTFS rsync fallback failed (rc={rc_rs}): {(err_rs or out_rs).strip()[-240:]}",
+                            original_virtual_bytes=orig_vsize,
+                            final_virtual_bytes=orig_vsize,
+                            filesystem_type=fs_type,
+                            target_partition=src_main_node,
+                            duration_ms=int((time.time() - started) * 1000),
+                        )
+                else:
                     return DiskShrinkResult(
                         attempted=True,
                         shrunk=False,
                         skipped=True,
-                        reason=f"Tier 2 rebuild: wimlib-imagex capture failed (rc={rc_cap}): {(err_cap or out_cap).strip()[:240]}",
+                        reason=f"Tier 2 rebuild: {wim_err or 'neither wimlib-imagex nor ntfs-3g+rsync is installed in worker container'}",
                         original_virtual_bytes=orig_vsize,
                         final_virtual_bytes=orig_vsize,
                         filesystem_type=fs_type,
                         target_partition=src_main_node,
                         duration_ms=int((time.time() - started) * 1000),
                     )
-                _emit(72, "rebuild_apply_ntfs_wim")
-                rc_app, out_app, err_app = _run_cmd(
-                    ["wimlib-imagex", "apply", wim_path, "1", dst_main_node],
-                    timeout=7200,
-                )
-                if rc_app != 0:
-                    return DiskShrinkResult(
-                        attempted=True,
-                        shrunk=False,
-                        skipped=True,
-                        reason=f"Tier 2 rebuild: wimlib-imagex apply failed (rc={rc_app}): {(err_app or out_app).strip()[:240]}",
-                        original_virtual_bytes=orig_vsize,
-                        final_virtual_bytes=orig_vsize,
-                        filesystem_type=fs_type,
-                        target_partition=src_main_node,
-                        duration_ms=int((time.time() - started) * 1000),
-                    )
-            elif shutil.which("ntfs-3g") is not None and shutil.which("rsync") is not None:
-                src_mnt = os.path.join(tmp_dir, "src_mnt")
-                dst_mnt = os.path.join(tmp_dir, "dst_mnt")
-                os.makedirs(src_mnt, exist_ok=True)
-                os.makedirs(dst_mnt, exist_ok=True)
-                rc_ms, _, err_ms = _run_cmd(["ntfs-3g", "-o", "ro", src_main_node, src_mnt], timeout=120)
-                rc_md, _, err_md = _run_cmd(["ntfs-3g", "-o", "rw", dst_main_node, dst_mnt], timeout=120)
-                if rc_ms != 0 or rc_md != 0:
-                    return DiskShrinkResult(
-                        attempted=True,
-                        shrunk=False,
-                        skipped=True,
-                        reason=f"Tier 2 rebuild: ntfs-3g mount failed: {(err_ms or err_md).strip()[:200]}",
-                        original_virtual_bytes=orig_vsize,
-                        final_virtual_bytes=orig_vsize,
-                        filesystem_type=fs_type,
-                        target_partition=src_main_node,
-                        duration_ms=int((time.time() - started) * 1000),
-                    )
-                rc_rs, out_rs, err_rs = _run_cmd(
-                    [
-                        "rsync", "-aHAX", "--numeric-ids",
-                        "--exclude=/pagefile.sys", "--exclude=/hiberfil.sys", "--exclude=/swapfile.sys",
-                        f"{src_mnt}/", f"{dst_mnt}/",
-                    ],
-                    timeout=7200,
-                )
-                if rc_rs not in (0, 23, 24):
-                    return DiskShrinkResult(
-                        attempted=True,
-                        shrunk=False,
-                        skipped=True,
-                        reason=f"Tier 2 rebuild: NTFS rsync failed (rc={rc_rs}): {(err_rs or out_rs).strip()[:240]}",
-                        original_virtual_bytes=orig_vsize,
-                        final_virtual_bytes=orig_vsize,
-                        filesystem_type=fs_type,
-                        target_partition=src_main_node,
-                        duration_ms=int((time.time() - started) * 1000),
-                    )
-            else:
-                return DiskShrinkResult(
-                    attempted=True,
-                    shrunk=False,
-                    skipped=True,
-                    reason="Tier 2 rebuild: neither wimlib-imagex nor ntfs-3g+rsync is installed in worker container",
-                    original_virtual_bytes=orig_vsize,
-                    final_virtual_bytes=orig_vsize,
-                    filesystem_type=fs_type,
-                    target_partition=src_main_node,
-                    duration_ms=int((time.time() - started) * 1000),
-                )
         else:
             # Linux ext2/3/4 & XFS rebuild preserving original UUID and Label
             if shutil.which("rsync") is None:
