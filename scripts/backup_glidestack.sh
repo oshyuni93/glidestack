@@ -20,8 +20,16 @@ OUT_DIR="${BACKUP_ROOT}/${STAMP}"
 
 mkdir -p "${OUT_DIR}"
 
+run_docker() {
+  if docker info >/dev/null 2>&1; then
+    docker "$@"
+  else
+    sudo docker "$@"
+  fi
+}
+
 echo "[1/3] PostgreSQL DB 백업 중 (${POSTGRES_DB})..."
-docker exec p2v-postgres pg_dump \
+run_docker exec p2v-postgres pg_dump \
   -U "${POSTGRES_USER}" \
   -d "${POSTGRES_DB}" \
   --clean --if-exists --no-owner --no-privileges \
@@ -29,6 +37,12 @@ docker exec p2v-postgres pg_dump \
 
 if [[ ! -s "${OUT_DIR}/p2v_migration.sql" ]]; then
   echo "[ERROR] 백업 파일이 비어 있습니다: ${OUT_DIR}/p2v_migration.sql" >&2
+  exit 1
+fi
+
+if ! grep -q "CREATE TABLE" "${OUT_DIR}/p2v_migration.sql"; then
+  echo "[ERROR] 백업 SQL에 CREATE TABLE 구문이 없습니다. PostgreSQL이 정상 상태인지 확인하세요." >&2
+  head -n 30 "${OUT_DIR}/p2v_migration.sql" >&2 || true
   exit 1
 fi
 

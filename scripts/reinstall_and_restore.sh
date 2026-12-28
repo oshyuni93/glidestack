@@ -38,18 +38,57 @@ if [[ -n "${BACKUP_ARG}" ]]; then
 fi
 
 # ----------------------------------------------------------------------
-# 1. Docker Engine & Docker Compose v2 Plugin 설치 (Ubuntu / Debian)
+# 1. Docker Engine & Docker Compose v2 Plugin 설치 + 일반유저 권한 설정
 # ----------------------------------------------------------------------
+configure_docker_non_root() {
+  sudo groupadd -f docker
+
+  if [[ "${EUID}" -ne 0 ]]; then
+    if ! getent group docker | grep -qw "${USER}"; then
+      sudo usermod -aG docker "${USER}"
+      echo "[INFO] 사용자 '${USER}'를 docker 그룹에 추가했습니다."
+    fi
+
+    # Wait briefly for docker.sock to appear after daemon start
+    for _i in $(seq 1 15); do
+      [[ -S /var/run/docker.sock ]] && break
+      sleep 1
+    done
+
+    if [[ -S /var/run/docker.sock ]]; then
+      sudo chgrp docker /var/run/docker.sock || true
+      sudo chmod 660 /var/run/docker.sock || true
+
+      # Grant immediate access in the current shell session (before re-login) via POSIX ACL
+      if ! docker info >/dev/null 2>&1; then
+        if ! command -v setfacl >/dev/null 2>&1; then
+          sudo apt-get update -y >/dev/null 2>&1 && sudo apt-get install -y acl >/dev/null 2>&1 || true
+        fi
+        if command -v setfacl >/dev/null 2>&1; then
+          sudo setfacl -m "u:${USER}:rw" /var/run/docker.sock || true
+        fi
+      fi
+    fi
+
+    if docker info >/dev/null 2>&1; then
+      echo "[INFO] 일반 유저('${USER}') 모드로 Docker 실행 권한 확인 완료 (sudo 불필요)."
+    else
+      echo "[WARN] 현재 SSH 세션에 docker 그룹이 아직 반영되지 않았습니다. 'newgrp docker' 또는 재로그인 후 sudo 없이 사용 가능합니다."
+    fi
+  fi
+}
+
 install_docker_if_needed() {
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     echo "[1/6] Docker & Docker Compose 이미 설치됨: $(docker --version) / $(docker compose version)"
-    sudo systemctl enable --now docker
+    sudo systemctl enable --now containerd docker
+    configure_docker_non_root
     return
   fi
 
   echo "[1/6] Docker Engine 및 Docker Compose v2 플러그인 설치 중..."
   sudo apt-get update -y
-  sudo apt-get install -y ca-certificates curl gnupg lsb-release
+  sudo apt-get install -y ca-certificates curl gnupg lsb-release acl
 
   sudo install -m 0755 -d /etc/apt/keyrings
   if [[ ! -f /etc/apt/keyrings/docker.asc ]]; then
@@ -66,12 +105,8 @@ install_docker_if_needed() {
 
   sudo apt-get update -y
   sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-  sudo systemctl enable --now docker
-
-  if ! id -nG "${USER}" | grep -qw docker; then
-    sudo usermod -aG docker "${USER}"
-    echo "[INFO] 사용자 '${USER}'를 docker 그룹에 추가했습니다."
-  fi
+  sudo systemctl enable --now containerd docker
+  configure_docker_non_root
 }
 
 # Wrapper so script works even before re-login after adding user to docker group
@@ -138,7 +173,37 @@ fi
 # 5. 백업 DB 복원 (지정된 경우)
 # ----------------------------------------------------------------------
 if [[ -n "${SQL_FILE}" ]]; then
-  echo "[5/6] 백업 DB 복원 중: ${SQL_FILE}"
+  echo "[5/6] 백업 DB 검증 및 복원 중: ${SQL_FILE}"
+
+  if [[ ! -s "${SQL_FILE}" ]]; then
+    echo "[ERROR] 백업 SQL 파일이 비어 있습니다 (0 bytes): ${SQL_FILE}" >&2
+    echo "        신규 DB로 설치하려면 인자 없이 './scripts/reinstall_and_restore.sh' 를 실행하세요." >&2
+    exit 1
+  fi
+
+  if [[ "${SQL_FILE}" == *.gz ]]; then
+    TABLE_CNT="$(zgrep -cE 'CREATE TABLE' "${SQL_FILE}" || true)"
+  else
+    TABLE_CNT="$(grep -cE 'CREATE TABLE' "${SQL_FILE}" || true)"
+  fi
+
+  if [[ "${TABLE_CNT}" -eq 0 ]]; then
+    echo "[ERROR] 백업 SQL 파일에 테이블 정의(CREATE TABLE)가 없습니다: ${SQL_FILE}" >&2
+    echo "        파일 크기: $(ls -lh "${SQL_FILE}" | awk '{print $5}')" >&2
+    echo "        --- 파일 앞부분 (최대 25줄) ---" >&2
+    if [[ "${SQL_FILE}" == *.gz ]]; then
+      zcat "${SQL_FILE}" | head -n 25 >&2 || true
+    else
+      head -n 25 "${SQL_FILE}" >&2 || true
+    fi
+    echo "        -------------------------------" >&2
+    echo "        백업 시점에 PostgreSQL이 비어 있거나 오류가 있었을 가능성이 높습니다." >&2
+    echo "        신규 DB로 초기화하여 기동하려면 인자 없이 './scripts/reinstall_and_restore.sh' 를 실행하세요." >&2
+    exit 1
+  fi
+
+  echo "      백업 SQL 검증 통과 (테이블 정의 ${TABLE_CNT}개 확인)."
+
   # Stop API/Worker during DB restore so no concurrent connections hold schema locks
   run_docker compose stop p2v-api p2v-worker >/dev/null 2>&1 || true
 
@@ -156,13 +221,19 @@ SQL
   fi
 
   echo "      DB 복원 결과 요약:"
-  run_docker exec p2v-postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -c \
-    "SELECT 'users' AS tbl, count(*) FROM users
-     UNION ALL SELECT 'source_servers', count(*) FROM source_servers
-     UNION ALL SELECT 'migration_plans', count(*) FROM migration_plans
-     UNION ALL SELECT 'infinitystack_endpoints', count(*) FROM infinitystack_endpoints
-     UNION ALL SELECT 'system_settings', count(*) FROM system_settings
-     UNION ALL SELECT 'migration_jobs', count(*) FROM migration_jobs;"
+  HAS_USERS="$(run_docker exec p2v-postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -tAc "SELECT CASE WHEN to_regclass('public.users') IS NOT NULL THEN 'yes' ELSE 'no' END;")"
+  if [[ "${HAS_USERS}" == "yes" ]]; then
+    run_docker exec p2v-postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -c \
+      "SELECT 'users' AS tbl, count(*) FROM users
+       UNION ALL SELECT 'source_servers', count(*) FROM source_servers
+       UNION ALL SELECT 'migration_plans', count(*) FROM migration_plans
+       UNION ALL SELECT 'infinitystack_endpoints', count(*) FROM infinitystack_endpoints
+       UNION ALL SELECT 'system_settings', count(*) FROM system_settings
+       UNION ALL SELECT 'migration_jobs', count(*) FROM migration_jobs;"
+  else
+    echo "[WARN] 복원 후 'public.users' 테이블을 찾을 수 없습니다. 현재 생성된 테이블 목록:"
+    run_docker exec p2v-postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -c "\dt"
+  fi
 else
   echo "[5/6] 백업 SQL 미지정 — 신규 DB로 진행합니다."
 fi
