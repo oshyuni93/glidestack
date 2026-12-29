@@ -338,6 +338,8 @@ def pull_windows_vhdx_parallel(
     max_workers: int = 8,
     primary_session=None,
     progress_callback=None,
+    max_retries: int = 6,
+    retry_backoff_base: float = 1.0,
 ) -> None:
     """
     High-throughput WinRM VHDX transfer using native .NET GZip (Fastest) compression
@@ -357,6 +359,8 @@ def pull_windows_vhdx_parallel(
         offset += read_len
 
     worker_count = max(1, min(int(max_workers), len(chunks)))
+    retries = max(1, int(max_retries))
+    safe_remote_target = remote_target.replace("'", "''")
     pull_start_ts = time.monotonic()
     completed_bytes = 0
     progress_lock = threading.Lock()
@@ -378,35 +382,46 @@ def pull_windows_vhdx_parallel(
 
         def _fetch_one(chunk_offset: int, read_len: int) -> int:
             pull_ps = (
-                f"$fs=[IO.File]::Open('{remote_target}',[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);"
-                f"try{{$fs.Seek({chunk_offset},[IO.SeekOrigin]::Begin)|Out-Null;"
+                f"$ErrorActionPreference='Stop';"
+                f"$fs=$null;"
+                f"try{{"
+                f"$fs=[IO.File]::Open('{safe_remote_target}',[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete));"
+                f"$flen=$fs.Length;"
+                f"if($flen -lt ({chunk_offset}+{read_len})){{throw \"Remote file truncated/shorter than expected: file_len=$flen, need={chunk_offset + read_len}\"}};"
+                f"$fs.Seek({chunk_offset},[IO.SeekOrigin]::Begin)|Out-Null;"
                 f"$buf=New-Object byte[] {read_len};$tot=0;"
-                f"while($tot -lt {read_len}){{$n=$fs.Read($buf,$tot,{read_len}-$tot);if($n -le 0){{break}};$tot+=$n}}"
-                f"}}finally{{$fs.Close()}};"
+                f"while($tot -lt {read_len}){{$n=$fs.Read($buf,$tot,{read_len}-$tot);if($n -le 0){{break}};$tot+=$n}};"
+                f"if($tot -ne {read_len}){{throw \"Short read at {chunk_offset}: read=$tot, expected={read_len}, file_len=$flen\"}}"
+                f"}}finally{{if($fs){{$fs.Close()}}}};"
                 f"$ms=New-Object IO.MemoryStream;"
                 f"$gz=New-Object IO.Compression.GZipStream($ms,[IO.Compression.CompressionLevel]::Fastest,$true);"
                 f"$gz.Write($buf,0,$tot);$gz.Close();"
                 f"'GZ:'+[Convert]::ToBase64String($ms.ToArray())"
             )
             last_err = ""
-            for attempt in range(3):
+            for attempt in range(retries):
                 try:
                     sess = _get_session()
                     p_rc, p_out, p_err = run_powershell(sess, pull_ps)
                     if p_rc != 0 or not p_out:
                         last_err = p_err or f"rc={p_rc} empty stdout"
                         thread_local.session = None
-                        time.sleep(0.5 * (attempt + 1))
+                        if attempt + 1 < retries and retry_backoff_base > 0:
+                            time.sleep(min(16.0, retry_backoff_base * (2 ** attempt)))
                         continue
-                    payload = p_out.strip()
+                    lines = [ln.strip() for ln in p_out.splitlines() if ln.strip()]
+                    gz_line = next((ln for ln in reversed(lines) if ln.startswith("GZ:")), None)
+                    payload = gz_line if gz_line is not None else (lines[-1] if lines else "")
                     if payload.startswith("GZ:"):
                         raw_chunk = gzip.decompress(base64.b64decode(payload[3:]))
                     else:
                         raw_chunk = base64.b64decode(payload)
                     if len(raw_chunk) != read_len:
-                        last_err = f"short chunk at {chunk_offset}: got {len(raw_chunk)}, expected {read_len}"
+                        stderr_note = f" (stderr={p_err})" if p_err else ""
+                        last_err = f"short chunk at {chunk_offset}: got {len(raw_chunk)}, expected {read_len}{stderr_note}"
                         thread_local.session = None
-                        time.sleep(0.5 * (attempt + 1))
+                        if attempt + 1 < retries and retry_backoff_base > 0:
+                            time.sleep(min(16.0, retry_backoff_base * (2 ** attempt)))
                         continue
                     # Skip writing all-zero chunks on sparse pre-truncated file to save disk I/O
                     if any(raw_chunk):
@@ -431,7 +446,8 @@ def pull_windows_vhdx_parallel(
                 except Exception as exc:
                     last_err = str(exc)
                     thread_local.session = None
-                    time.sleep(0.5 * (attempt + 1))
+                    if attempt + 1 < retries and retry_backoff_base > 0:
+                        time.sleep(min(16.0, retry_backoff_base * (2 ** attempt)))
             raise RuntimeError(f"REPLICATION_FAILED: WinRM VHDX chunk pull failed at {chunk_offset}: {last_err}")
 
         if worker_count == 1:

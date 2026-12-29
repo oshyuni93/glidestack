@@ -12,8 +12,8 @@
   "partition_style": "GPT",
   "disk_bus": "virtio",
   "nic_model": "virtio",
-  "source_sha256": "d22584155905bc3e6077976189f48c083a13fe32291f03720c46d92b5ecb0738",
-  "output_sha256": "d22584155905bc3e6077976189f48c083a13fe32291f03720c46d92b5ecb0738",
+  "source_sha256": "a38afc4219220d8471bafedf1c653c36bb9ee445cef6ea129b6b6be7fa7390d9",
+  "output_sha256": "a38afc4219220d8471bafedf1c653c36bb9ee445cef6ea129b6b6be7fa7390d9",
   "source_immutable_verified": true,
   "work_image_path": "/home/ubuntu/p2v-migration/glidestack/backend/staging_storage/job-001/dsk-src-lnx-001-02/test/work-g000001.raw",
   "sandbox_isolated": true,
@@ -28,5 +28,5 @@
   "warnings": [],
   "commands_planned": [],
   "boot_validation": "pending",
-  "generated_at": "2026-12-10T11:20:01.393679+00:00"
+  "generated_at": "2026-12-23T04:48:11.421687+00:00"
 }

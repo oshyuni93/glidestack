@@ -123,3 +123,72 @@ def test_rep005_vss_event_correlation_filters_historical_events():
     assert len(filtered) == 1
     assert filtered[0]["event_id"] == 12289
     assert filtered[0]["hresult"] == "0x80042306"
+
+
+def test_pull_windows_vhdx_parallel_hardened_ps_and_retries(tmp_path):
+    """Verify pull_windows_vhdx_parallel enforces Stop on PS errors, ReadWrite|Delete share, retries, and stderr propagation."""
+    import base64
+    import gzip
+    import re
+    from unittest.mock import patch
+    import pytest
+
+    from app.worker.adapters.windows.replication import pull_windows_vhdx_parallel
+
+    payload_bytes = b"VHDX-CHUNK-DATA-" * 1024  # 16 KiB
+    out_file = tmp_path / "resilient.vhdx"
+    seen_scripts = []
+    attempts = {"count": 0}
+
+    def flaky_run_ps(sess, script):
+        seen_scripts.append(script)
+        attempts["count"] += 1
+        # Simulate 4 transient failures (e.g., AV lock / WinRM blip) before succeeding on attempt 5
+        if attempts["count"] <= 4:
+            return 1, "", "IOException: sharing violation"
+        m_off = re.search(r"Seek\((\d+),", script)
+        m_len = re.search(r"byte\[\]\s+(\d+)", script)
+        off = int(m_off.group(1))
+        ln = int(m_len.group(1))
+        part = payload_bytes[off : off + ln]
+        # Include a leading warning line to ensure multi-line stdout still parses GZ: cleanly
+        return 0, "WARNING: transient notice\nGZ:" + base64.b64encode(gzip.compress(part)).decode("ascii"), ""
+
+    with patch("app.worker.adapters.windows.replication.open_winrm_session", return_value=object()), \
+         patch("app.worker.adapters.windows.replication.run_powershell", side_effect=flaky_run_ps):
+        pull_windows_vhdx_parallel(
+            conn_info={"address": "10.0.0.1", "port": 5985},
+            remote_target=r"D:\P2VTemp\disk.vhdx",
+            remote_size=len(payload_bytes),
+            local_dest=str(out_file),
+            chunk_size=len(payload_bytes),
+            max_workers=1,
+            retry_backoff_base=0.0,
+        )
+
+    assert out_file.read_bytes() == payload_bytes
+    assert attempts["count"] == 5
+    ps = seen_scripts[0]
+    assert "$ErrorActionPreference='Stop';" in ps
+    assert "[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete" in ps
+    assert "Remote file truncated/shorter than expected" in ps
+    assert "Short read at" in ps
+
+    # Verify stderr is preserved when a short chunk still happens
+    empty_gz = "GZ:" + base64.b64encode(gzip.compress(b"")).decode("ascii")
+    out_fail = tmp_path / "fail.vhdx"
+    with patch("app.worker.adapters.windows.replication.open_winrm_session", return_value=object()), \
+         patch("app.worker.adapters.windows.replication.run_powershell", return_value=(0, empty_gz, "Access to the path is denied")):
+        with pytest.raises(RuntimeError) as exc_info:
+            pull_windows_vhdx_parallel(
+                conn_info={"address": "10.0.0.1", "port": 5985},
+                remote_target=r"D:\P2VTemp\disk.vhdx",
+                remote_size=4096,
+                local_dest=str(out_fail),
+                chunk_size=4096,
+                max_workers=1,
+                max_retries=2,
+                retry_backoff_base=0.0,
+            )
+    assert "Access to the path is denied" in str(exc_info.value)
+    assert "got 0, expected 4096" in str(exc_info.value)
