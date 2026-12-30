@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import uuid
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -13,14 +14,18 @@ from app.core.security import (
     ROLE_AUDITOR,
     create_access_token,
     encrypt_secret_payload,
+    generate_api_token,
     get_current_user,
+    is_api_token_expired,
     require_roles,
     verify_password,
 )
 from app.models.entities import (
     AdaptationResult,
+    ApiToken,
     AuditLog,
     DiskImage,
+    ImageMigrationJob,
     InfinitystackEndpoint,
     JobState,
     MigrationJob,
@@ -38,6 +43,7 @@ from app.models.entities import (
     utc_now_iso,
 )
 from app.schemas.api_schemas import (
+    ApiTokenCreateRequest,
     InfinitystackEndpointCreateRequest,
     InfinitystackEndpointUpdateRequest,
     LoginRequest,
@@ -53,6 +59,7 @@ from app.services.runtime_settings import (
 )
 from app.services.worker_lease import (
     cleanup_job_staging_directory,
+    cleanup_orphan_staging_directories,
     get_staging_directory_used_bytes,
     report_worker_health,
 )
@@ -158,6 +165,133 @@ def get_me(user: CurrentUserContext = Depends(get_current_user)):
         "roles": user.roles,
         "available_roles": ALL_ROLES,
     }
+
+
+def _serialize_api_token(tok: ApiToken) -> dict:
+    effective_status = tok.status
+    if effective_status == "ACTIVE" and is_api_token_expired(tok.expires_at):
+        effective_status = "EXPIRED"
+    return {
+        "id": tok.id,
+        "user_id": tok.user_id,
+        "username": tok.username,
+        "name": tok.name,
+        "token_prefix": tok.token_prefix,
+        "roles": tok.roles or [],
+        "status": effective_status,
+        "expires_at": tok.expires_at,
+        "last_used_at": tok.last_used_at or "",
+        "created_at": tok.created_at,
+    }
+
+
+@router.get("/auth/api-tokens")
+def list_api_tokens(
+    db: Session = Depends(get_db),
+    user: CurrentUserContext = Depends(get_current_user),
+):
+    """List issued API tokens (Administrator sees all; non-admin sees own tokens only)."""
+    q = db.query(ApiToken)
+    if ROLE_ADMIN not in user.roles:
+        q = q.filter(ApiToken.user_id == user.id)
+    rows = q.order_by(ApiToken.created_at.desc()).all()
+    return [_serialize_api_token(t) for t in rows]
+
+
+@router.post("/auth/api-tokens", status_code=201)
+def create_api_token(
+    req: ApiTokenCreateRequest,
+    db: Session = Depends(get_db),
+    user: CurrentUserContext = Depends(get_current_user),
+):
+    """Issue a new revocable API Bearer token (raw secret returned once)."""
+    name = (req.name or "").strip()
+    if len(name) < 2:
+        raise HTTPException(status_code=400, detail="토큰 이름은 2자 이상 입력해 주세요.")
+
+    is_admin = ROLE_ADMIN in user.roles
+    requested_roles = [r.strip() for r in (req.roles or []) if str(r).strip()]
+    if not requested_roles:
+        granted_roles = list(user.roles)
+    else:
+        invalid = [r for r in requested_roles if r not in ALL_ROLES]
+        if invalid:
+            raise HTTPException(status_code=400, detail=f"알 수 없는 RBAC 역할: {', '.join(invalid)}")
+        if not is_admin:
+            forbidden = [r for r in requested_roles if r not in user.roles]
+            if forbidden:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"본인 계정에 없는 역할은 토큰에 부여할 수 없습니다: {', '.join(forbidden)}",
+                )
+        granted_roles = list(dict.fromkeys(requested_roles))
+
+    raw_token, display_prefix, token_hash = generate_api_token()
+    now_dt = datetime.now(timezone.utc)
+    expires_at = (now_dt + timedelta(days=int(req.expires_in_days))).isoformat()
+    tok_id = f"tok-{uuid.uuid4().hex[:10]}"
+
+    tok = ApiToken(
+        id=tok_id,
+        user_id=user.id,
+        username=user.username,
+        name=name,
+        token_prefix=display_prefix,
+        token_hash=token_hash,
+        roles=granted_roles,
+        status="ACTIVE",
+        expires_at=expires_at,
+        last_used_at="",
+        created_at=now_dt.isoformat(),
+    )
+    db.add(tok)
+    record_audit_log(
+        db,
+        user_id=user.id,
+        username=user.username,
+        user_role=",".join(user.roles),
+        action="API_TOKEN_ISSUED",
+        resource=f"/api/v1/auth/api-tokens/{tok_id}",
+        details={
+            "token_id": tok_id,
+            "name": name,
+            "token_prefix": display_prefix,
+            "roles": granted_roles,
+            "expires_in_days": req.expires_in_days,
+            "expires_at": expires_at,
+        },
+    )
+    db.commit()
+    res = _serialize_api_token(tok)
+    res["token"] = raw_token
+    return res
+
+
+@router.delete("/auth/api-tokens/{token_id}")
+def revoke_api_token(
+    token_id: str,
+    db: Session = Depends(get_db),
+    user: CurrentUserContext = Depends(get_current_user),
+):
+    """Revoke an existing API token (owner or Administrator only)."""
+    tok = db.query(ApiToken).filter(ApiToken.id == token_id).first()
+    if not tok:
+        raise HTTPException(status_code=404, detail="API 토큰을 찾을 수 없습니다.")
+    if tok.user_id != user.id and ROLE_ADMIN not in user.roles:
+        raise HTTPException(status_code=403, detail="본인이 발급한 토큰만 폐기할 수 있습니다.")
+
+    tok.status = "REVOKED"
+    record_audit_log(
+        db,
+        user_id=user.id,
+        username=user.username,
+        user_role=",".join(user.roles),
+        action="API_TOKEN_REVOKED",
+        resource=f"/api/v1/auth/api-tokens/{token_id}",
+        details={"token_id": token_id, "name": tok.name, "token_prefix": tok.token_prefix},
+    )
+    db.commit()
+    return {"revoked": True, "id": token_id, "name": tok.name}
 
 
 @router.get("/dashboard/metrics")
@@ -310,19 +444,43 @@ def cleanup_completed_jobs_staging(
     db: Session = Depends(get_db),
     user: CurrentUserContext = Depends(require_roles(ROLE_ADMIN)),
 ):
-    """Delete local staging images for all COMPLETED migration jobs to reclaim disk space."""
-    completed_jobs = (
-        db.query(MigrationJob)
-        .filter(MigrationJob.state == JobState.COMPLETED.value)
-        .all()
-    )
+    """Delete local staging images for completed/cancelled jobs and orphan job/quarantine/upload directories."""
+    terminal_states = {JobState.COMPLETED.value, JobState.CANCELLED.value}
+    all_jobs = db.query(MigrationJob).all()
+    all_img_jobs = db.query(ImageMigrationJob).all()
+
     cleaned_jobs = []
     total_freed = 0
-    for j in completed_jobs:
-        freed = cleanup_job_staging_directory(j.id)
-        if freed > 0:
-            cleaned_jobs.append({"job_id": j.id, "freed_bytes": freed})
-            total_freed += freed
+    protected_job_ids = set()
+    protected_upload_paths = set()
+
+    for j in all_jobs:
+        if j.state in terminal_states:
+            freed = cleanup_job_staging_directory(j.id)
+            if freed > 0:
+                cleaned_jobs.append({"job_id": j.id, "freed_bytes": freed})
+                total_freed += freed
+        else:
+            protected_job_ids.add(j.id)
+
+    for ij in all_img_jobs:
+        if ij.state in ("COMPLETED", "CANCELLED"):
+            freed = cleanup_job_staging_directory(ij.id)
+            if freed > 0:
+                cleaned_jobs.append({"job_id": ij.id, "freed_bytes": freed})
+                total_freed += freed
+        else:
+            protected_job_ids.add(ij.id)
+            if ij.input_mode == "upload" and ij.source_path:
+                protected_upload_paths.add(ij.source_path)
+
+    orphan_res = cleanup_orphan_staging_directories(
+        protected_job_ids=protected_job_ids,
+        protected_upload_paths=protected_upload_paths,
+    )
+    cleaned_orphans = orphan_res.get("cleaned_orphans", [])
+    total_freed += int(orphan_res.get("freed_bytes", 0))
+
     remaining_bytes = get_staging_directory_used_bytes(settings.staging_storage_path)
     record_audit_log(
         db,
@@ -331,11 +489,17 @@ def cleanup_completed_jobs_staging(
         user_role=",".join(user.roles),
         action="STAGING_CLEANUP_COMPLETED",
         resource="/api/v1/staging/cleanup-completed",
-        details={"cleaned_jobs": cleaned_jobs, "freed_bytes": total_freed, "remaining_bytes": remaining_bytes},
+        details={
+            "cleaned_jobs": cleaned_jobs,
+            "cleaned_orphans": cleaned_orphans,
+            "freed_bytes": total_freed,
+            "remaining_bytes": remaining_bytes,
+        },
     )
     db.commit()
     return {
         "cleaned_jobs": cleaned_jobs,
+        "cleaned_orphans": cleaned_orphans,
         "freed_bytes": total_freed,
         "freed_gib": round(total_freed / (1024 ** 3), 2),
         "remaining_staging_bytes": remaining_bytes,

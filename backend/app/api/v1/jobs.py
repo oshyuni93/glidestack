@@ -41,6 +41,7 @@ from app.api.v1.adaptations import serialize_adaptation
 from app.services.audit import record_audit_log, record_job_event, record_job_log
 from app.services.outbox import create_outbox_task_event, dispatch_pending_outbox_events
 from app.services.runtime_settings import load_runtime_settings_from_db
+from app.services.worker_lease import cleanup_job_staging_directory
 from app.worker.harvester.client import HarvesterAdapter, sanitize_k8s_name
 
 router = APIRouter(prefix="/jobs", tags=["Migration Jobs"])
@@ -798,10 +799,11 @@ def delete_job(
     if cleanup_staging:
         staging_root = Path(settings.staging_storage_path).resolve()
         job_staging_dir = (staging_root / job.id).resolve()
+        job_quarantine_dir = (staging_root / "quarantine" / job.id).resolve()
+        had_staging_dir = job_staging_dir.exists() or job_quarantine_dir.exists()
         try:
-            if str(job_staging_dir).startswith(str(staging_root) + os.sep) and job_staging_dir.exists():
-                shutil.rmtree(job_staging_dir, ignore_errors=True)
-                staging_cleaned = True
+            freed_bytes = cleanup_job_staging_directory(job.id)
+            staging_cleaned = bool(freed_bytes > 0 or had_staging_dir)
         except Exception:
             staging_cleaned = False
 

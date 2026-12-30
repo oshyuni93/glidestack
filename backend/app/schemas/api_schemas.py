@@ -470,3 +470,10 @@ class AutomationScriptUpdateRequest(BaseModel):
     content: Optional[str] = Field(default=None, min_length=1)
     enabled: Optional[bool] = None
 
+
+class ApiTokenCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=128)
+    expires_in_days: int = Field(default=30, ge=1, le=365)
+    roles: Optional[List[str]] = None
+
+

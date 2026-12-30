@@ -131,6 +131,81 @@
       </p>
     </section>
 
+    <!-- API Access Token Management Section (Visible to all authenticated users) -->
+    <section class="card" aria-labelledby="api-tokens-title" style="margin-top: 1.25rem;">
+      <div class="card-header">
+        <div>
+          <h3 id="api-tokens-title" class="card-title">API 액세스 토큰 관리 ({{ apiTokens.length }}개)</h3>
+          <p class="metric-sub">
+            CLI·자동화 스크립트·스테이징 정리 API 호출에 사용하는 Bearer 토큰을 발급·폐기합니다. 발급된 원문 토큰은 생성 직후 1회만 표시됩니다.
+          </p>
+        </div>
+        <div class="krds-action-row">
+          <button type="button" class="btn btn-sm btn-secondary" @click="loadApiTokens">
+            목록 새로고침
+          </button>
+          <button type="button" class="btn btn-sm" @click="openTokenModal">
+            + API 토큰 발급
+          </button>
+        </div>
+      </div>
+
+      <table aria-label="발급된 API 액세스 토큰 목록">
+        <caption class="sr-only">
+          토큰 이름, 접두사, 소유자, 권한(RBAC), 상태, 만료일, 마지막 사용 시각 및 폐기 작업 목록
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">토큰 이름</th>
+            <th scope="col">토큰 접두사</th>
+            <th scope="col">소유자</th>
+            <th scope="col">권한 (RBAC)</th>
+            <th scope="col">상태</th>
+            <th scope="col">만료일 (UTC)</th>
+            <th scope="col">마지막 사용</th>
+            <th scope="col" class="ui-col-actions">작업</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="tok in apiTokens" :key="tok.id">
+            <td><strong>{{ tok.name }}</strong></td>
+            <td><code>{{ tok.token_prefix }}</code></td>
+            <td><code>{{ tok.username }}</code></td>
+            <td>
+              <div class="krds-badge-list">
+                <span v-for="r in tok.roles" :key="`${tok.id}-${r}`" class="badge badge-purple">{{ r }}</span>
+              </div>
+            </td>
+            <td>
+              <span
+                class="badge"
+                :class="tok.status === 'ACTIVE' ? 'badge-success' : tok.status === 'EXPIRED' ? 'badge-warn' : 'badge-danger'"
+              >
+                {{ tok.status }}
+              </span>
+            </td>
+            <td><code>{{ (tok.expires_at || '').slice(0, 19) }}</code></td>
+            <td><code>{{ tok.last_used_at ? tok.last_used_at.slice(0, 19) : '미사용' }}</code></td>
+            <td class="ui-col-actions">
+              <div class="ui-action-icons">
+                <ActionIconButton
+                  icon="delete"
+                  variant="danger"
+                  :disabled="tok.status !== 'ACTIVE'"
+                  :tooltip="tok.status === 'ACTIVE' ? '토큰 즉시 폐기' : '이미 폐기/만료된 토큰'"
+                  :aria-label="`${tok.name} (${tok.token_prefix}) API 토큰 폐기`"
+                  @click="revokingToken = tok"
+                />
+              </div>
+            </td>
+          </tr>
+          <tr v-if="apiTokens.length === 0">
+            <td colspan="8" class="ui-empty-row">발급된 API 토큰이 없습니다. 우측 상단의 '+ API 토큰 발급' 버튼으로 생성하세요.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
     <!-- Pop-up 1: Own Password Change (Dynamic Size: sm — 2 items) -->
     <ModalPopup
       :open="showOwnPwdModal"
@@ -348,6 +423,140 @@
         <button type="button" class="ui-btn btn-danger" @click="confirmDeleteUser">삭제 확인</button>
       </template>
     </ModalPopup>
+
+    <!-- Pop-up 5: Issue API Token Slide Drawer -->
+    <ModalPopup
+      :open="showTokenModal"
+      size="md"
+      :title="issuedTokenResult ? 'API 토큰 발급 완료 (1회 표시)' : '신규 API 액세스 토큰 발급'"
+      @close="closeTokenModal"
+    >
+      <template v-if="!issuedTokenResult">
+        <form id="create-api-token-form" class="ui-form-rows" @submit.prevent="handleCreateApiToken">
+          <div class="ui-form-row">
+            <label for="api-token-name" class="ui-form-label"><span class="ui-required-mark">*</span>토큰 이름</label>
+            <div class="ui-form-control">
+              <input
+                id="api-token-name"
+                v-model="newTokenForm.name"
+                type="text"
+                minlength="2"
+                maxlength="128"
+                placeholder="예: 운영 스테이징 정리 / CI 자동화용"
+                required
+              />
+            </div>
+          </div>
+          <div class="ui-form-row">
+            <label for="api-token-ttl" class="ui-form-label"><span class="ui-required-mark">*</span>만료 기간</label>
+            <div class="ui-form-control">
+              <select id="api-token-ttl" v-model.number="newTokenForm.expires_in_days">
+                <option :value="1">1일 (단기 작업용)</option>
+                <option :value="7">7일</option>
+                <option :value="30">30일 (권장)</option>
+                <option :value="90">90일</option>
+                <option :value="365">365일 (1년)</option>
+              </select>
+            </div>
+          </div>
+          <div class="ui-form-row">
+            <span class="ui-form-label"><span class="ui-required-mark">*</span>부여 권한 (RBAC)</span>
+            <div class="ui-form-control">
+              <div class="krds-role-checks" role="group" aria-label="API 토큰 부여 권한 선택">
+                <label
+                  v-for="roleName in grantableTokenRoles"
+                  :key="`tok-role-${roleName}`"
+                  :for="`tok-role-${roleName}`"
+                  class="krds-check-chip"
+                >
+                  <input
+                    :id="`tok-role-${roleName}`"
+                    v-model="newTokenForm.roles"
+                    type="checkbox"
+                    :value="roleName"
+                  />
+                  <span>{{ roleName }}</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </form>
+      </template>
+
+      <template v-else>
+        <div class="ui-form-rows">
+          <p class="api-token-warn-banner" role="alert">
+            보안을 위해 전체 토큰은 지금 한 번만 표시됩니다. 이 창을 닫기 전에 안전한 곳에 복사해 두세요.
+          </p>
+          <div class="ui-form-row">
+            <label for="issued-api-token-val" class="ui-form-label">발급된 토큰</label>
+            <div class="ui-form-control api-token-copy-row">
+              <input
+                id="issued-api-token-val"
+                :value="issuedTokenResult.token"
+                type="text"
+                readonly
+                aria-label="발급된 API 액세스 토큰"
+              />
+              <button
+                type="button"
+                class="btn btn-sm"
+                @click="copyTextToClipboard(issuedTokenResult.token, 'token')"
+              >
+                {{ copiedTarget === 'token' ? '복사됨' : '토큰 복사' }}
+              </button>
+            </div>
+          </div>
+          <div class="ui-form-row">
+            <label for="issued-api-token-curl" class="ui-form-label">curl 사용 예시</label>
+            <div class="ui-form-control api-token-copy-row">
+              <input
+                id="issued-api-token-curl"
+                :value="sampleCurlCommand"
+                type="text"
+                readonly
+                aria-label="스테이징 정리 API curl 명령어 예시"
+              />
+              <button
+                type="button"
+                class="btn btn-sm btn-secondary"
+                @click="copyTextToClipboard(sampleCurlCommand, 'curl')"
+              >
+                {{ copiedTarget === 'curl' ? '복사됨' : '명령 복사' }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <template #footer>
+        <template v-if="!issuedTokenResult">
+          <button type="button" class="ui-btn ui-btn-gray" @click="closeTokenModal">취소</button>
+          <button type="submit" form="create-api-token-form" class="ui-btn">토큰 발급</button>
+        </template>
+        <template v-else>
+          <button type="button" class="ui-btn" @click="closeTokenModal">확인 (창 닫기)</button>
+        </template>
+      </template>
+    </ModalPopup>
+
+    <!-- Pop-up 6: Revoke API Token Confirmation (Delete Pop-up 480x300) -->
+    <ModalPopup
+      :open="Boolean(revokingToken)"
+      title="API 토큰 폐기"
+      variant="delete"
+      @close="revokingToken = null"
+    >
+      <p v-if="revokingToken">
+        <strong>{{ revokingToken.name }}</strong>
+        (<code>{{ revokingToken.token_prefix }}</code>) 토큰을 즉시 폐기하시겠습니까?<br />
+        폐기된 토큰을 사용하는 모든 CLI·자동화 스크립트 요청은 즉시 401 인증 오류로 차단됩니다.
+      </p>
+      <template #footer>
+        <button type="button" class="ui-btn ui-btn-gray" @click="revokingToken = null">취소</button>
+        <button type="button" class="ui-btn btn-danger" @click="confirmRevokeApiToken">폐기 확인</button>
+      </template>
+    </ModalPopup>
   </div>
 </template>
 
@@ -396,6 +605,29 @@ const showOwnPwdModal = ref(false)
 const showCreateModal = ref(false)
 const editingUser = ref(null)
 const deletingUser = ref(null)
+
+// API Token Management state
+const apiTokens = ref([])
+const showTokenModal = ref(false)
+const issuedTokenResult = ref(null)
+const revokingToken = ref(null)
+const copiedTarget = ref('')
+
+const grantableTokenRoles = computed(() =>
+  isAdmin.value ? availableRoles : (authState.roles.length ? authState.roles : ['Viewer'])
+)
+
+const newTokenForm = ref({
+  name: '',
+  expires_in_days: 30,
+  roles: [],
+})
+
+const sampleCurlCommand = computed(() => {
+  if (!issuedTokenResult.value?.token) return ''
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8000'
+  return `curl -X POST ${origin}/api/v1/staging/cleanup-completed -H "Authorization: Bearer ${issuedTokenResult.value.token}"`
+})
 
 const selfPwd = ref({
   current_password: '',
@@ -538,5 +770,113 @@ async function confirmDeleteUser() {
 
 onMounted(() => {
   loadUsers()
+  loadApiTokens()
 })
+
+async function loadApiTokens() {
+  try {
+    apiTokens.value = await apiRequest('/auth/api-tokens')
+  } catch (err) {
+    emit('notify', { message: err.message, type: 'error' })
+  }
+}
+
+function openTokenModal() {
+  issuedTokenResult.value = null
+  copiedTarget.value = ''
+  newTokenForm.value = {
+    name: '',
+    expires_in_days: 30,
+    roles: [...(authState.roles.length ? authState.roles : ['Viewer'])],
+  }
+  showTokenModal.value = true
+}
+
+function closeTokenModal() {
+  showTokenModal.value = false
+  issuedTokenResult.value = null
+  copiedTarget.value = ''
+}
+
+async function handleCreateApiToken() {
+  if (!newTokenForm.value.roles.length) {
+    emit('notify', { message: '최소 1개 이상의 RBAC 권한을 선택해 주세요.', type: 'error' })
+    return
+  }
+  try {
+    const res = await apiRequest('/auth/api-tokens', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: (newTokenForm.value.name || '').trim(),
+        expires_in_days: Number(newTokenForm.value.expires_in_days || 30),
+        roles: newTokenForm.value.roles,
+      }),
+    })
+    issuedTokenResult.value = res
+    emit('notify', { message: `API 토큰 '${res.name}'이(가) 발급되었습니다.`, type: 'success' })
+    await loadApiTokens()
+  } catch (err) {
+    emit('notify', { message: err.message, type: 'error' })
+  }
+}
+
+async function confirmRevokeApiToken() {
+  const tok = revokingToken.value
+  if (!tok) return
+  try {
+    await apiRequest(`/auth/api-tokens/${tok.id}`, { method: 'DELETE' })
+    revokingToken.value = null
+    emit('notify', { message: `API 토큰 '${tok.name}'이(가) 폐기되었습니다.`, type: 'success' })
+    await loadApiTokens()
+  } catch (err) {
+    emit('notify', { message: err.message, type: 'error' })
+  }
+}
+
+async function copyTextToClipboard(text, targetKey) {
+  if (!text) return
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.focus()
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    copiedTarget.value = targetKey
+    emit('notify', { message: '클립보드에 복사되었습니다.', type: 'success' })
+    setTimeout(() => {
+      if (copiedTarget.value === targetKey) copiedTarget.value = ''
+    }, 2500)
+  } catch (_) {
+    emit('notify', { message: '클립보드 복사에 실패했습니다. 입력창에서 직접 복사해 주세요.', type: 'error' })
+  }
+}
 </script>
+
+<style scoped>
+.api-token-warn-banner {
+  margin: 0 0 0.75rem 0;
+  padding: 0.65rem 0.85rem;
+  border-left: 3px solid var(--alert-danger-color);
+  background: var(--box-bg-color);
+  color: var(--font-title-color);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+.api-token-copy-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.api-token-copy-row input {
+  flex: 1;
+  font-family: monospace;
+}
+</style>

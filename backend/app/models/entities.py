@@ -790,4 +790,22 @@ class ProtectionGroupMember(Base):
     updated_at = Column(String(64), default=utc_now_iso)
 
 
+class ApiToken(Base):
+    """Revocable Personal / Automation API Bearer Token (SHA-256 hashed at rest)."""
+    __tablename__ = "api_tokens"
+
+    id = Column(String(64), primary_key=True)
+    user_id = Column(String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    username = Column(String(128), nullable=False, index=True)
+    name = Column(String(128), nullable=False)
+    token_prefix = Column(String(32), nullable=False)
+    token_hash = Column(String(128), unique=True, nullable=False, index=True)
+    roles = Column(JSON, default=list)
+    status = Column(String(32), default="ACTIVE", nullable=False, index=True)  # ACTIVE | REVOKED
+    expires_at = Column(String(64), nullable=False)
+    last_used_at = Column(String(64), default="")
+    created_at = Column(String(64), default=utc_now_iso, index=True)
+
+
+
 

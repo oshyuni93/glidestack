@@ -4,8 +4,10 @@ import hmac
 import json
 import os
 import re
+import secrets
 import time
-from typing import Dict, List, Optional
+from datetime import datetime, timezone
+from typing import Dict, List, Optional, Tuple
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
@@ -160,6 +162,32 @@ def verify_staging_download_token(job_id: str, filename: str, token: str) -> boo
         return False
 
 
+API_TOKEN_PREFIX = "gs_api_"
+
+
+def generate_api_token() -> Tuple[str, str, str]:
+    """Generate a high-entropy revocable API token, returning (raw_token, display_prefix, sha256_hash)."""
+    raw_secret = secrets.token_urlsafe(32)
+    raw_token = f"{API_TOKEN_PREFIX}{raw_secret}"
+    display_prefix = f"{raw_token[:14]}..."
+    token_hash = hash_api_token(raw_token)
+    return raw_token, display_prefix, token_hash
+
+
+def hash_api_token(raw_token: str) -> str:
+    return hashlib.sha256((raw_token or "").encode("utf-8")).hexdigest()
+
+
+def is_api_token_expired(expires_at: str) -> bool:
+    try:
+        dt = datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt < datetime.now(timezone.utc)
+    except Exception:
+        return True
+
+
 def create_access_token(data: Dict) -> str:
     payload = data.copy()
     payload["exp"] = int(time.time()) + (settings.access_token_expire_minutes * 60)
@@ -205,11 +233,63 @@ def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
     db: Session = Depends(get_db),
 ) -> CurrentUserContext:
-    from app.models.entities import User, Role, UserRole
+    from app.models.entities import ApiToken, User, Role, UserRole, utc_now_iso
 
-    # 1. JWT Bearer Token authentication (strict validation when provided)
+    # 1. Bearer Token authentication (Revocable API Token or JWT Access Token)
     if credentials and credentials.credentials:
-        payload = decode_access_token(credentials.credentials)
+        raw_cred = credentials.credentials.strip()
+        if raw_cred.startswith(API_TOKEN_PREFIX):
+            tok_hash = hash_api_token(raw_cred)
+            tok_row = db.query(ApiToken).filter(ApiToken.token_hash == tok_hash).first()
+            if not tok_row or tok_row.status != "ACTIVE":
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid or revoked API token.",
+                )
+            if is_api_token_expired(tok_row.expires_at):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="API token has expired. Please issue a new token.",
+                )
+            db_user = db.query(User).filter(User.id == tok_row.user_id).first()
+            if not db_user:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="API token owner account no longer exists.",
+                )
+            if db_user.status != "ACTIVE":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"User account '{db_user.username}' is {db_user.status}.",
+                )
+            role_rows = (
+                db.query(Role.name)
+                .join(UserRole, UserRole.role_id == Role.id)
+                .filter(UserRole.user_id == db_user.id)
+                .all()
+            )
+            live_roles = [r[0] for r in role_rows] or [ROLE_VIEWER]
+            token_roles = list(tok_row.roles or [])
+            if token_roles:
+                if ROLE_ADMIN in live_roles:
+                    effective_roles = token_roles
+                else:
+                    effective_roles = [r for r in token_roles if r in live_roles] or [ROLE_VIEWER]
+            else:
+                effective_roles = live_roles
+            try:
+                tok_row.last_used_at = utc_now_iso()
+                db.commit()
+            except Exception:
+                db.rollback()
+            return CurrentUserContext(
+                id=db_user.id,
+                username=db_user.username,
+                display_name=db_user.display_name or db_user.username,
+                roles=effective_roles,
+            )
+
+        payload = decode_access_token(raw_cred)
         if not payload:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,

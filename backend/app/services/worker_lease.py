@@ -49,6 +49,89 @@ def cleanup_job_staging_directory(job_id: str, root_path: Optional[str] = None) 
     return freed
 
 
+def cleanup_orphan_staging_directories(
+    protected_job_ids: Optional[set] = None,
+    protected_upload_paths: Optional[set] = None,
+    root_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Safely reclaim orphan staging storage that is no longer referenced by any active/retryable job:
+      1. Top-level `job-*` / `img-*` directories not in `protected_job_ids`
+      2. Entries under `quarantine/` not in `protected_job_ids`
+      3. Files under `uploads/` not in `protected_upload_paths`
+    """
+    protected = {str(j) for j in (protected_job_ids or set()) if j}
+    protected_uploads = {
+        os.path.realpath(str(p))
+        for p in (protected_upload_paths or set())
+        if p
+    }
+    base = os.path.realpath(root_path or settings.staging_storage_path)
+    cleaned: list[Dict[str, Any]] = []
+    total_freed = 0
+
+    if not os.path.isdir(base):
+        return {"cleaned_orphans": cleaned, "freed_bytes": 0}
+
+    def _remove_path(target_path: str, label: str, kind: str) -> None:
+        nonlocal total_freed
+        real_t = os.path.realpath(target_path)
+        if not real_t.startswith(base + os.sep):
+            return
+        if os.path.isdir(real_t) and not os.path.islink(real_t):
+            sz = get_staging_directory_used_bytes(real_t)
+            shutil.rmtree(real_t, ignore_errors=True)
+            total_freed += sz
+            cleaned.append({"path": label, "kind": kind, "freed_bytes": sz})
+        elif os.path.isfile(real_t) and not os.path.islink(real_t):
+            try:
+                sz = os.path.getsize(real_t)
+                os.remove(real_t)
+                total_freed += sz
+                cleaned.append({"path": label, "kind": kind, "freed_bytes": sz})
+            except OSError:
+                pass
+
+    # 1. Top-level orphan job-* / img-* directories
+    try:
+        top_entries = sorted(os.listdir(base))
+    except OSError:
+        top_entries = []
+    for entry in top_entries:
+        if not (entry.startswith("job-") or entry.startswith("img-")):
+            continue
+        if entry in protected:
+            continue
+        _remove_path(os.path.join(base, entry), entry, "orphan_job_dir")
+
+    # 2. Orphan quarantine/<entry> directories or files
+    q_root = os.path.realpath(os.path.join(base, "quarantine"))
+    if q_root.startswith(base + os.sep) and os.path.isdir(q_root):
+        try:
+            q_entries = sorted(os.listdir(q_root))
+        except OSError:
+            q_entries = []
+        for entry in q_entries:
+            if entry in protected:
+                continue
+            _remove_path(os.path.join(q_root, entry), f"quarantine/{entry}", "quarantine")
+
+    # 3. Orphan uploads/<entry> files
+    u_root = os.path.realpath(os.path.join(base, "uploads"))
+    if u_root.startswith(base + os.sep) and os.path.isdir(u_root):
+        try:
+            u_entries = sorted(os.listdir(u_root))
+        except OSError:
+            u_entries = []
+        for entry in u_entries:
+            full_u = os.path.realpath(os.path.join(u_root, entry))
+            if full_u in protected_uploads:
+                continue
+            _remove_path(full_u, f"uploads/{entry}", "orphan_upload")
+
+    return {"cleaned_orphans": cleaned, "freed_bytes": total_freed}
+
+
 def reclaim_job_retry_staging_resources(
     job_id: str,
     root_path: Optional[str] = None,
