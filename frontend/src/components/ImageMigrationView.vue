@@ -97,6 +97,7 @@
                 <div style="font-size: 0.72rem; color: var(--font-desc-color);">
                   {{ j.auto_create_vm ? '이미지 등록 + VM 자동 생성' : '이미지 등록만 수행' }}
                   <span v-if="j.target_volume_gib > 0"> · 볼륨 {{ j.target_volume_gib }} GiB</span>
+                  <span v-if="j.metrics?.guest_os_key"> · OS키: <code>{{ j.metrics.guest_os_key }}</code></span>
                 </div>
               </td>
               <td style="min-width: 240px;">
@@ -128,6 +129,14 @@
               </td>
               <td class="ui-col-actions">
                 <div class="ui-action-icons">
+                  <ActionIconButton
+                    v-if="j.metrics?.validation_report?.length"
+                    icon="check"
+                    variant="secondary"
+                    tooltip="검증 리포트 (validation-report.json)"
+                    :aria-label="`${j.vm_name} 검증 리포트 보기`"
+                    @click="openValidationReport(j)"
+                  />
                   <ActionIconButton
                     v-if="j.vm_manifest_yaml"
                     icon="yaml"
@@ -242,10 +251,39 @@
                   {{ sf.filename }} ({{ sf.format.toUpperCase() }} · {{ formatBytes(sf.size_bytes) }})
                 </option>
               </select>
+              <button
+                type="button"
+                class="btn btn-sm btn-secondary"
+                :disabled="!form.staging_filename || isInspecting"
+                @click="runStagingInspect"
+              >
+                {{ isInspecting ? '검사 중...' : '사전 검사' }}
+              </button>
               <button type="button" class="btn btn-sm btn-secondary" @click="loadStagingFiles">목록 갱신</button>
             </div>
             <div class="pem-upload-hint">
               서버 경로 <code>{{ stagingUploadsDir }}</code>에 SCP/SMB로 복사해 둔 <code>.vhdx</code> / <code>.vmdk</code> / <code>.ova</code> 파일을 즉시 변환·등록할 수 있습니다.
+            </div>
+            <!-- Pre-Inspect Result Summary Box -->
+            <div v-if="inspectResult" class="img-inspect-summary">
+              <div class="img-inspect-header">
+                <strong>사전 검사 결과 ({{ inspectResult.filename }})</strong>
+                <span
+                  class="badge"
+                  :class="inspectResult.has_sufficient_space ? 'badge-success' : 'badge-danger'"
+                >
+                  {{ inspectResult.has_sufficient_space ? '여유 공간 충분' : 'Staging 공간 부족 주의' }}
+                </span>
+              </div>
+              <div class="img-inspect-grid">
+                <div>디스크: <strong>{{ (inspectResult.disks || []).length }}개</strong> ({{ (inspectResult.disks || []).map(d => d.name).join(', ') || '-' }})</div>
+                <div>OS 자동 감지: <code>{{ inspectResult.ovf_metadata?.guest_os_key || '-' }}</code> <span v-if="inspectResult.ovf_metadata?.os_description">({{ inspectResult.ovf_metadata.os_description }})</span></div>
+                <div>펌웨어 / 스펙: <strong>{{ inspectResult.ovf_metadata?.firmware || 'UEFI' }}</strong><span v-if="inspectResult.ovf_metadata?.ovf_cpu"> · {{ inspectResult.ovf_metadata.ovf_cpu }}C / {{ inspectResult.ovf_metadata.ovf_memory_gib }}GiB</span></div>
+                <div>OVA .mf 체크섬: <strong>{{ inspectResult.has_manifest ? `${inspectResult.manifest_entries.length}개 항목 검증 예정` : '없음' }}</strong></div>
+                <div v-if="inspectResult.measure?.required_bytes">
+                  예상 필요 공간 (<code>qemu-img measure</code>): <strong>{{ formatBytes(inspectResult.measure.required_bytes) }}</strong> / 여유 {{ formatBytes(inspectResult.staging_free_bytes) }}
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -320,10 +358,24 @@
         <div class="ui-form-row">
           <label for="img-mig-os" class="ui-form-label">게스트 OS 유형</label>
           <div class="ui-form-control">
-            <select id="img-mig-os" v-model="form.os_type">
+            <select id="img-mig-os" v-model="form.os_type" @change="onOsTypeChanged">
               <option value="Linux">Linux</option>
               <option value="Windows">Windows</option>
             </select>
+          </div>
+        </div>
+
+        <div class="ui-form-row">
+          <label for="img-mig-os-key" class="ui-form-label">Infinitystack OS 라벨</label>
+          <div class="ui-form-control credential-control">
+            <select id="img-mig-os-key" v-model="form.guest_os_key" @change="onGuestOsKeyChanged">
+              <option v-for="opt in guestOsOptions" :key="opt.key" :value="opt.key">
+                {{ opt.label }} ({{ opt.key }})
+              </option>
+            </select>
+            <div class="pem-upload-hint">
+              생성되는 VM 매니페스트의 <code>harvesterhci.io/os</code> 및 <code>harvesterhci.io/guestOS</code> 라벨에 자동 반영됩니다.
+            </div>
           </div>
         </div>
 
@@ -373,6 +425,37 @@
         </div>
 
         <div class="ui-form-row">
+          <span class="ui-form-label">가상 부팅 테스트 (QEMU)</span>
+          <div class="ui-form-control credential-control">
+            <label for="img-mig-test-boot" class="ui-form-check-inline">
+              <input id="img-mig-test-boot" v-model="form.test_boot" type="checkbox" />
+              <span>등록 전 headless QEMU({{ form.firmware }}) 읽기 전용 스냅샷 부팅 검증 수행 (실패 시 등록 차단)</span>
+            </label>
+            <div v-if="form.test_boot" style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.35rem;">
+              <label for="img-mig-boot-timeout" style="font-size: 0.8rem; color: var(--font-desc-color);">판정 타임아웃(초):</label>
+              <input
+                id="img-mig-boot-timeout"
+                v-model.number="form.test_boot_timeout"
+                type="number"
+                min="10"
+                max="180"
+                style="width: 96px;"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="ui-form-row">
+          <span class="ui-form-label">OVA .mf 체크섬 검증</span>
+          <div class="ui-form-control">
+            <label for="img-mig-skip-mf" class="ui-form-check-inline">
+              <input id="img-mig-skip-mf" v-model="form.skip_manifest_verify" type="checkbox" />
+              <span>OVA 내부 <code>.mf</code> 체크섬 검증 건너뛰기 (기본: 자동 검증 · 손상 파일 차단)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="ui-form-row">
           <span class="ui-form-label">가상머신 자동 생성</span>
           <div class="ui-form-control">
             <label for="img-mig-auto-vm" class="ui-form-check-inline">
@@ -403,6 +486,27 @@
         <button type="button" class="ui-btn" @click="viewingManifest = ''">닫기</button>
       </template>
     </ModalPopup>
+
+    <!-- Validation Report Modal -->
+    <ModalPopup
+      :open="Boolean(viewingReport)"
+      size="lg"
+      :title="viewingReport ? `검증 리포트 — ${viewingReport.jobId} (validation-report.json)` : '검증 리포트'"
+      @close="viewingReport = null"
+    >
+      <pre v-if="viewingReport" class="code-block">{{ viewingReport.jsonText }}</pre>
+      <template #footer>
+        <button
+          v-if="viewingReport"
+          type="button"
+          class="ui-btn ui-btn-gray"
+          @click="downloadValidationReportFile(viewingReport)"
+        >
+          JSON 다운로드
+        </button>
+        <button type="button" class="ui-btn" @click="viewingReport = null">닫기</button>
+      </template>
+    </ModalPopup>
   </section>
 </template>
 
@@ -429,8 +533,24 @@ const searchQuery = ref('')
 const stateFilter = ref('ALL')
 const showCreateDrawer = ref(false)
 const isSubmitting = ref(false)
+const isInspecting = ref(false)
+const inspectResult = ref(null)
 const selectedFile = ref(null)
 const viewingManifest = ref('')
+const viewingReport = ref(null)
+
+const guestOsOptions = ref([
+  { key: 'linux', label: 'Linux (Rocky / AlmaLinux)', os_type: 'Linux' },
+  { key: 'ubuntu', label: 'Ubuntu (20.04 / 22.04 / 24.04)', os_type: 'Linux' },
+  { key: 'redhat', label: 'Red Hat Enterprise Linux (RHEL)', os_type: 'Linux' },
+  { key: 'debian', label: 'Debian (11 / 12)', os_type: 'Linux' },
+  { key: 'oracle', label: 'Oracle Linux (8 / 9)', os_type: 'Linux' },
+  { key: 'fedora', label: 'Fedora', os_type: 'Linux' },
+  { key: 'SLEs', label: 'SUSE Linux Enterprise (SLES)', os_type: 'Linux' },
+  { key: 'openSUSE', label: 'openSUSE Leap / Tumbleweed', os_type: 'Linux' },
+  { key: 'otherLinux', label: 'Other Linux (CentOS 등)', os_type: 'Linux' },
+  { key: 'windows', label: 'Windows (10 / 11 / Server)', os_type: 'Windows' },
+])
 
 const clusterNamespaces = ref(['default'])
 const clusterStorageClasses = ref([])
@@ -455,11 +575,15 @@ const form = reactive({
   nic_model: 'virtio',
   disk_bus: 'virtio',
   os_type: 'Linux',
+  guest_os_key: 'linux',
   firmware: 'UEFI',
   cpu: 4,
   memory_gib: 8,
   target_volume_gib: 0,
   auto_create_vm: true,
+  test_boot: false,
+  test_boot_timeout: 30,
+  skip_manifest_verify: false,
   virtio_container_disk_image: 'registry.suse.com/suse/vmdp/vmdp:2.5.5',
 })
 
@@ -514,6 +638,9 @@ async function loadStagingFiles() {
     const res = await apiRequest('/image-migrations/staging-files')
     stagingFiles.value = Array.isArray(res.files) ? res.files : []
     if (res.uploads_dir) stagingUploadsDir.value = res.uploads_dir
+    if (Array.isArray(res.guest_os_options) && res.guest_os_options.length) {
+      guestOsOptions.value = res.guest_os_options
+    }
   } catch (err) {
     emit('notify', { message: err.message, type: 'error' })
   }
@@ -549,6 +676,7 @@ async function openCreateDrawer() {
     form.namespace = defEp.namespace || 'default'
   }
   selectedFile.value = null
+  inspectResult.value = null
   uploadProgress.active = false
   showCreateDrawer.value = true
   await Promise.all([loadClusterResources(), loadStagingFiles()])
@@ -564,24 +692,94 @@ function switchToStagingMode() {
   loadStagingFiles()
 }
 
+function onOsTypeChanged() {
+  if (form.os_type === 'Windows') {
+    form.guest_os_key = 'windows'
+  } else if (form.guest_os_key === 'windows') {
+    form.guest_os_key = 'linux'
+  }
+}
+
+function onGuestOsKeyChanged() {
+  form.os_type = form.guest_os_key === 'windows' ? 'Windows' : 'Linux'
+}
+
 function onFileSelected(e) {
   const f = e.target.files?.[0] || null
   selectedFile.value = f
+  inspectResult.value = null
   if (f && !form.vm_name) {
     form.vm_name = sanitizeVmName(f.name)
   }
   if (f && /\.vhdx?$/i.test(f.name)) {
     form.os_type = 'Windows'
+    form.guest_os_key = 'windows'
   }
 }
 
-function onStagingFileChanged() {
+async function onStagingFileChanged() {
+  inspectResult.value = null
   if (form.staging_filename && !form.vm_name) {
     form.vm_name = sanitizeVmName(form.staging_filename)
   }
   if (form.staging_filename && /\.vhdx?$/i.test(form.staging_filename)) {
     form.os_type = 'Windows'
+    form.guest_os_key = 'windows'
   }
+  if (form.staging_filename) {
+    await runStagingInspect()
+  }
+}
+
+async function runStagingInspect() {
+  if (!form.staging_filename || isInspecting.value) return
+  isInspecting.value = true
+  try {
+    const res = await apiRequest('/image-migrations/inspect', {
+      method: 'POST',
+      body: JSON.stringify({
+        input_mode: 'staging_file',
+        staging_filename: form.staging_filename,
+      }),
+    })
+    inspectResult.value = res
+    const ovf = res.ovf_metadata || {}
+    if (ovf.guest_os_key) {
+      form.guest_os_key = ovf.guest_os_key
+      form.os_type = ovf.os_type || (ovf.guest_os_key === 'windows' ? 'Windows' : 'Linux')
+    }
+    if (ovf.firmware === 'BIOS' || ovf.firmware === 'UEFI') {
+      form.firmware = ovf.firmware
+    }
+    if (ovf.ovf_cpu > 0) form.cpu = ovf.ovf_cpu
+    if (ovf.ovf_memory_gib > 0) form.memory_gib = ovf.ovf_memory_gib
+  } catch (err) {
+    emit('notify', { message: err.message, type: 'error' })
+  } finally {
+    isInspecting.value = false
+  }
+}
+
+function openValidationReport(j) {
+  const report = j?.metrics?.validation_report
+  if (!report) return
+  viewingReport.value = {
+    jobId: j.id,
+    jsonText: JSON.stringify(report, null, 2),
+  }
+}
+
+function downloadValidationReportFile(rep) {
+  if (!rep) return
+  const blob = new Blob([rep.jsonText], { type: 'application/json;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `${rep.jobId}-validation-report.json`
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
 }
 
 async function uploadFileInChunks(file) {
@@ -656,11 +854,15 @@ async function submitImageMigration() {
         disk_bus: form.disk_bus,
         vm_name: form.vm_name.trim(),
         os_type: form.os_type,
+        guest_os_key: form.guest_os_key,
         firmware: form.firmware,
         cpu: form.cpu,
         memory_gib: form.memory_gib,
         target_volume_gib: form.target_volume_gib,
         auto_create_vm: form.auto_create_vm,
+        test_boot: form.test_boot,
+        test_boot_timeout: Number(form.test_boot_timeout || 30),
+        skip_manifest_verify: form.skip_manifest_verify,
         virtio_container_disk_image: form.os_type === 'Windows' ? form.virtio_container_disk_image : '',
       }),
     })
@@ -709,3 +911,26 @@ onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
 })
 </script>
+
+<style scoped>
+.img-inspect-summary {
+  margin-top: 0.5rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--border-color, #d8dee9);
+  border-left: 3px solid var(--default-color);
+  background: var(--box-bg-color);
+  font-size: 0.8rem;
+}
+.img-inspect-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.4rem;
+}
+.img-inspect-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  color: var(--font-color);
+}
+</style>

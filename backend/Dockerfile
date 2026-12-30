@@ -2,6 +2,8 @@ FROM python:3.12-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     qemu-utils \
+    qemu-system-x86 \
+    ovmf \
     openssh-client \
     curl \
     ca-certificates \

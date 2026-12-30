@@ -1117,6 +1117,7 @@ class HarvesterAdapter:
         ssh_key_names: Optional[List[str]] = None,
         image_storage_classes: Optional[List[str]] = None,
         virtio_container_disk_image: Optional[str] = None,
+        guest_os_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """PRD v1.2 Section 8 & Detailed Design v1.1 Section 10.3 KubeVirt/Infinitystack v1.8.2 VirtualMachine Manifest."""
         disks = []
@@ -1223,6 +1224,10 @@ class HarvesterAdapter:
         if job_id:
             labels["migration.infinitystack.io/job"] = job_id
             labels["p2v.migration/job-id"] = job_id
+        resolved_os_key = (guest_os_key or "").strip()
+        if resolved_os_key:
+            labels["harvesterhci.io/os"] = resolved_os_key
+            labels["harvesterhci.io/guestOS"] = resolved_os_key
 
         template_annotations: Dict[str, str] = {}
         normalized_ssh_keys = [
@@ -1304,6 +1309,7 @@ class HarvesterAdapter:
         ssh_key_names: Optional[List[str]] = None,
         image_storage_classes: Optional[List[str]] = None,
         virtio_container_disk_image: Optional[str] = None,
+        guest_os_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         resolved_img_scs: List[str] = list(image_storage_classes or [])
         if settings.execution_mode == "production" and image_names:
@@ -1341,6 +1347,7 @@ class HarvesterAdapter:
             ssh_key_names=ssh_key_names,
             image_storage_classes=resolved_img_scs,
             virtio_container_disk_image=virtio_container_disk_image,
+            guest_os_key=guest_os_key,
         )
 
         if settings.execution_mode == "production":

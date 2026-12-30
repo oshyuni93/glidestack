@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import shutil
@@ -6,7 +7,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -24,9 +25,11 @@ from app.services.audit import record_audit_log
 from app.services.worker_lease import cleanup_job_staging_directory
 from app.worker.harvester.client import sanitize_k8s_name
 from app.worker.image_migration import (
+    GUEST_OS_KEY_OPTIONS,
     SUPPORTED_IMAGE_FORMATS,
     detect_image_format,
     execute_image_migration_job,
+    inspect_source_image,
 )
 
 router = APIRouter(prefix="/image-migrations", tags=["Image File Migration"])
@@ -113,6 +116,12 @@ class UploadInitRequest(BaseModel):
     file_size_bytes: int = Field(ge=1)
 
 
+class ImageInspectRequest(BaseModel):
+    input_mode: str = "staging_file"  # upload | staging_file
+    upload_id: Optional[str] = None
+    staging_filename: Optional[str] = None
+
+
 class ImageMigrationCreateRequest(BaseModel):
     name: Optional[str] = None
     input_mode: str = "upload"  # upload | staging_file
@@ -126,11 +135,15 @@ class ImageMigrationCreateRequest(BaseModel):
     disk_bus: str = "virtio"
     vm_name: str
     os_type: str = "Linux"
+    guest_os_key: Optional[str] = None
     firmware: str = "UEFI"
     cpu: int = Field(default=4, ge=1, le=128)
     memory_gib: int = Field(default=8, ge=1, le=1024)
     target_volume_gib: int = Field(default=0, ge=0, le=4096)
     auto_create_vm: bool = True
+    test_boot: bool = False
+    test_boot_timeout: int = Field(default=30, ge=10, le=180)
+    skip_manifest_verify: bool = False
     virtio_container_disk_image: Optional[str] = None
     ssh_key_names: List[str] = Field(default_factory=list)
 
@@ -173,10 +186,46 @@ def list_staging_upload_files(
     return {
         "uploads_dir": up_dir,
         "supported_formats": sorted(SUPPORTED_IMAGE_FORMATS),
+        "guest_os_options": GUEST_OS_KEY_OPTIONS,
         "max_backup_image_gib": int(settings.max_backup_image_gib or 300),
         "max_vm_volume_gib": int(settings.max_vm_volume_gib or 500),
         "files": items,
     }
+
+
+@router.post("/inspect")
+def inspect_image_file(
+    req: ImageInspectRequest,
+    user: CurrentUserContext = Depends(get_current_user),
+):
+    """Pre-inspect an uploaded or staged OVA/VMDK/VHDX/QCOW2/RAW file without running full conversion."""
+    up_dir = os.path.realpath(_uploads_dir())
+    mode = (req.input_mode or "staging_file").strip().lower()
+    if mode == "upload":
+        if not req.upload_id or "/" in req.upload_id or "\\" in req.upload_id:
+            raise HTTPException(status_code=400, detail="유효한 upload_id가 필요합니다.")
+        matches = [f for f in os.listdir(up_dir) if f.startswith(f"{req.upload_id}_")]
+        if not matches:
+            raise HTTPException(status_code=404, detail=f"업로드 파일('{req.upload_id}')을 찾을 수 없습니다.")
+        src_path = os.path.realpath(os.path.join(up_dir, matches[0]))
+    elif mode == "staging_file":
+        if not req.staging_filename:
+            raise HTTPException(status_code=400, detail="사전 검사할 Staging 파일명을 선택하세요.")
+        safe_fn = os.path.basename(req.staging_filename.replace("\\", "/"))
+        src_path = os.path.realpath(os.path.join(up_dir, safe_fn))
+        if not src_path.startswith(up_dir + os.sep) or not os.path.isfile(src_path):
+            raise HTTPException(status_code=404, detail=f"Staging 파일을 찾을 수 없습니다: {safe_fn}")
+    else:
+        raise HTTPException(status_code=400, detail=f"지원하지 않는 input_mode: {mode}")
+
+    try:
+        return inspect_source_image(src_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"이미지 사전 검사 실패: {exc}")
 
 
 @router.post("/uploads/init")
@@ -328,6 +377,14 @@ def create_image_migration_job(
         current_stage="QUEUED",
         progress=0.0,
         stage_message="작업 대기 중 (QCOW2 변환 및 Infinitystack 배포 큐 등록됨)",
+        metrics={
+            "pipeline_options": {
+                "guest_os_key": (req.guest_os_key or "").strip(),
+                "test_boot": bool(req.test_boot),
+                "test_boot_timeout": int(req.test_boot_timeout or 30),
+                "skip_manifest_verify": bool(req.skip_manifest_verify),
+            }
+        },
         created_by=user.username,
         created_at=now,
         updated_at=now,
@@ -410,3 +467,26 @@ def delete_image_migration_job(
     db.delete(job)
     db.commit()
     return {"deleted": True, "job_id": job_id, "freed_bytes": freed}
+
+
+@router.get("/{job_id}/validation-report")
+def download_validation_report(
+    job_id: str,
+    db: Session = Depends(get_db),
+    user: CurrentUserContext = Depends(get_current_user),
+):
+    """Download structured validation-report.json (vmdk2qcow-compatible schema) for an image migration job."""
+    job = db.query(ImageMigrationJob).filter(ImageMigrationJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="이미지 마이그레이션 작업을 찾을 수 없습니다.")
+    report = (job.metrics or {}).get("validation_report")
+    if not report:
+        raise HTTPException(status_code=404, detail="아직 생성된 검증 리포트가 없습니다.")
+    payload = json.dumps(report, indent=2, ensure_ascii=False)
+    return Response(
+        content=payload,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="{job.id}-validation-report.json"'
+        },
+    )
