@@ -620,9 +620,15 @@ async function loadClusterResources(clusterId) {
       apiRequest(`/targets/harvester/storage-classes${q}`),
       apiRequest(`/targets/harvester/networks${q}`),
     ])
-    clusterNamespaces.value = Array.isArray(nsList) && nsList.length ? nsList : ['default']
+    const normalizedNs = (Array.isArray(nsList) ? nsList : [])
+      .map(n => (typeof n === 'string' ? n : n?.name))
+      .filter(Boolean)
+    clusterNamespaces.value = normalizedNs.length ? normalizedNs : ['default']
     clusterStorageClasses.value = Array.isArray(scList) ? scList : []
     clusterNetworks.value = Array.isArray(netList) ? netList : []
+    if (!clusterNamespaces.value.includes(profileForm.namespace)) {
+      profileForm.namespace = clusterNamespaces.value.includes('default') ? 'default' : clusterNamespaces.value[0]
+    }
   } catch {
     // keep defaults
   }

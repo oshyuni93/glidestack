@@ -654,11 +654,14 @@ async function loadClusterResources() {
       apiRequest(`/targets/harvester/storage-classes${q}`),
       apiRequest(`/targets/harvester/networks${q}`),
     ])
-    clusterNamespaces.value = Array.isArray(nsList) && nsList.length ? nsList : ['default']
+    const normalizedNs = (Array.isArray(nsList) ? nsList : [])
+      .map(n => (typeof n === 'string' ? n : n?.name))
+      .filter(Boolean)
+    clusterNamespaces.value = normalizedNs.length ? normalizedNs : ['default']
     clusterStorageClasses.value = Array.isArray(scList) ? scList : []
     clusterNetworks.value = Array.isArray(netList) ? netList : []
     if (!clusterNamespaces.value.includes(form.namespace)) {
-      form.namespace = clusterNamespaces.value[0]
+      form.namespace = clusterNamespaces.value.includes('default') ? 'default' : clusterNamespaces.value[0]
     }
     const defSc = clusterStorageClasses.value.find(s => s.is_default) || clusterStorageClasses.value[0]
     if (defSc && !clusterStorageClasses.value.some(s => s.name === form.storage_class)) {
