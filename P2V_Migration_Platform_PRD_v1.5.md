@@ -255,7 +255,7 @@ stateDiagram-v2
 
 ## 11. UI 요구사항
 
-- **SysMaster SaaS Center UI Standard v3.0 & KRDS/KWCAG 2.2 (`ERRORS: 0`)** 준수(외부 CDN 미사용 폐쇄망 번들).
+- **Infinitystack UI Standard v3.0 & KRDS/KWCAG 2.2 (`ERRORS: 0`)** 준수(외부 CDN 미사용 폐쇄망 번들).
 - **브랜드 & 테마**: GlideStack 종이비행기 CI 로고(`BrandLogo.vue`) 및 파비콘(`favicon.svg`), 브라우저 탭 제목 `GlideStack —` 접두사 통일, 라이트(Blue/Orange) 및 다크(Black) 테마 명암 대비 균형 확보.
 - **대규모 서버 선택 UX**: 100~200대 이상의 서버 환경에서 즉시 검색·필터링 가능한 `SearchableSelect.vue` 콤보박스를 Plan Wizard 및 Agents 화면에 전면 적용.
 - **Protection Groups 화면 (`ProtectionGroupsView.vue`)**: KPI 카드, 보호그룹 목록 및 Tier 상세 테이블, 매핑 프로파일 관리 드로어, 최대 250대 다중 선택 일괄 Plan 생성 드로어, 보호그룹 생성/수정 드로어, 원클릭 **모의(Test) VM 일괄 정리** 버튼 제공.

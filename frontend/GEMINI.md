@@ -1,9 +1,9 @@
-# GlideStack Frontend — SysMaster UI Standard v3.0 & KRDS Rules
+# GlideStack Frontend — Infinitystack UI Standard v3.0 & KRDS Rules
 
 본 규칙은 `glidestack/frontend/` 하위 모든 UI 설계·수정·리팩토링 작업에 항상 적용된다.
 
-## 1. SysMaster SaaS Center UI 표준 v3.0 (2024.05.31) & KRDS / 전자정부 UI 표준
-- 모든 화면과 컴포넌트는 **`frontend/src/styles/ui-standard.css`** (SysMaster SaaS Center UI 표준 v3.0)와 **KRDS (`krds-uiux`)** 디자인 토큰을 함께 준수한다.
+## 1. Infinitystack UI 표준 v3.0 (2024.05.31) & KRDS / 전자정부 UI 표준
+- 모든 화면과 컴포넌트는 **`frontend/src/styles/ui-standard.css`** (Infinitystack UI 표준 v3.0)와 **KRDS (`krds-uiux`)** 디자인 토큰을 함께 준수한다.
 - 임의의 HEX/RGB 색상을 인라인 스타일에 하드코딩하지 않고, 공식 테마 변수(`--default-color`, `--default-hover-color`, `--box-bg-color`, `--th-color`, `--table-color`, `--font-title-color`, `--font-color`, `--font-desc-color`, `--alert-danger-color` 등) 및 KRDS 시맨틱 토큰(`--krds-*`)을 사용한다.
 - **테마**: **Blue** (`#1E6ECF`, 라이트 모드)를 기본 테마로 하며, `data-theme="orange"` / `data-theme="black"` 전환 호환성을 유지한다.
 - **타이포그래피**: 국문/영문 `Noto Sans CJK KR` (`--ui-font-sans`), 숫자 `Roboto` (`--ui-font-num`), PC 5단계 스케일(`30px Bold` / `20px SemiBold` / `16px` / `15px` / `14px`).

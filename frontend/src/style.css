@@ -2,12 +2,12 @@
 
 /* ==========================================================================
    GlideStack Portal Stylesheet
-   Applies SysMaster SaaS Center UI Standard v3.0 (Side Type — Blue Default)
+   Applies Infinitystack UI Standard v3.0 (Side Type — Blue Default)
    + KRDS / KWCAG 2.2 Accessibility Tokens
    ========================================================================== */
 
 :root {
-  /* Legacy Semantic Variable Mapping -> SysMaster UI Standard v3.0 Tokens */
+  /* Legacy Semantic Variable Mapping -> Infinitystack UI Standard v3.0 Tokens */
   --ui-side-width: 250px;
   --bg-primary: #f7f9fc;
   --bg-secondary: var(--box-bg-color);

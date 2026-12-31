@@ -35,7 +35,7 @@ def test_ubireport_was_legacy_ubuntu16_and_k8s_naming_validation(sw_client):
     src = sw_client.post(
         "/api/v1/sources",
         json={
-            "hostname": "UbiReport_WAS_01.infranics.local",
+            "hostname": "UbiReport_WAS_01.bground.local",
             "os_type": "Linux",
             "address": "192.168.100.11",
             "port": 22,
@@ -113,7 +113,7 @@ def test_ubireport_db_postgresql_consistency_gate_and_quiesce_hook(sw_client):
     src = sw_client.post(
         "/api/v1/sources",
         json={
-            "hostname": "ubireport-db-01.infranics.local",
+            "hostname": "ubireport-db-01.bground.local",
             "os_type": "Linux",
             "address": "192.168.100.12",
             "port": 22,

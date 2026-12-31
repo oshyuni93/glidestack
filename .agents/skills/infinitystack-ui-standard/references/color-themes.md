@@ -1,6 +1,6 @@
-# SysMaster SaaS Center UI 표준 v3.0 — 컬러 가이드 & CSS 변수 레퍼런스
+# Infinitystack UI 표준 v3.0 — 컬러 가이드 & CSS 변수 레퍼런스
 
-기준 문서: **SysMaster SaaS Center Version 3.0 _ 20240531 (Section 1-1 & 1-4)**  
+기준 문서: **Infinitystack Version 3.0 _ 20240531 (Section 1-1 & 1-4)**  
 적용 파일: `frontend/src/styles/ui-standard.css`
 
 ## 1. 3종 테마 컬러 변수 (`var()`) 비교표

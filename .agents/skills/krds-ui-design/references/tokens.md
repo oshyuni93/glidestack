@@ -49,10 +49,10 @@
 }
 ```
 
-## 5. SysMaster SaaS Center UI 표준 v3.0 연동 (`frontend/src/styles/ui-standard.css`)
+## 5. Infinitystack UI 표준 v3.0 연동 (`frontend/src/styles/ui-standard.css`)
 
-GlideStack 프론트엔드는 KRDS 접근성 토큰과 함께 **SysMaster SaaS Center UI 표준 정의서 v3.0 (2024.05.31)**의 공식 CSS 변수를 기본 스타일시트로 사용한다:
+GlideStack 프론트엔드는 KRDS 접근성 토큰과 함께 **Infinitystack UI 표준 정의서 v3.0 (2024.05.31)**의 공식 CSS 변수를 기본 스타일시트로 사용한다:
 - 기본 테마(Blue): `--default-color: #1e6ecf`, `--header-color: #2177e0`, `--th-color: #edf1f4`, `--table-color: #619ce4`, `--font-title-color: #404249`, `--alert-danger-color: #ff5e52`
 - 지원 테마: `blue`(기본), `orange`(`#ed893f`), `black`(`#434649` / `#e37d27`) — `<html data-theme="blue|orange|black">` 전환
 - 폰트 스케일: 국문/영문 `Noto Sans CJK KR`, 숫자 `Roboto` / PC 5단계(`30px`, `20px`, `16px`, `15px`, `14px`)
-- 상세 변수 전체 목록: [color-themes.md](../../sysmaster-ui-standard/references/color-themes.md)
+- 상세 변수 전체 목록: [color-themes.md](../../infinitystack-ui-standard/references/color-themes.md)

@@ -12,7 +12,7 @@ description: >-
 ## 참고 문서 (필요 시 로드)
 - 디자인 토큰 규격: [tokens.md](./references/tokens.md)
 - 표준 컴포넌트 마크업 매핑: [components.md](./references/components.md)
-- SysMaster SaaS Center UI 표준 v3.0 (컬러·레이아웃·컴포넌트): [sysmaster-ui-standard](../sysmaster-ui-standard/SKILL.md)
+- Infinitystack UI 표준 v3.0 (컬러·레이아웃·컴포넌트): [infinitystack-ui-standard](../infinitystack-ui-standard/SKILL.md)
 
 ## 설계 절차
 

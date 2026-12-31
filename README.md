@@ -49,7 +49,7 @@ glidestack/
 │   │   │   └── harvester/client.py             # 다중 클러스터 라우팅, URL Download 우선/직접 업로드, Longhorn SHA-512 호환
 │   │   └── api/v1/                             # sources, migration_plans, mapping_profiles, protection_groups, image_migrations, jobs, targets, cutover, settings
 │   └── tests/                                  # pytest 단위/통합 테스트 스위트
-├── frontend/                                   # Vue.js 3 + Vite (SysMaster UI v3.0 & KRDS ERRORS: 0)
+├── frontend/                                   # Vue.js 3 + Vite (Infinitystack UI v3.0 & KRDS ERRORS: 0)
 │   ├── src/
 │   │   ├── App.vue
 │   │   └── components/                         # ProtectionGroupsView, ImageMigrationView, SearchableSelect, BrandLogo 등

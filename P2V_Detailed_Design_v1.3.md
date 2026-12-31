@@ -34,7 +34,7 @@ Any-to-Infinitystack 전략을 적용한다. P0(상용 P2V 핵심 기능) 구현
 
 ```mermaid
 flowchart LR
- UI[Vue 3 / SysMaster UI v3.0] --> API[FastAPI Control Plane]
+ UI[Vue 3 / Infinitystack UI v3.0] --> API[FastAPI Control Plane]
  API --> DB[(PostgreSQL)]
  DB --> O[Outbox Dispatcher]
  O --> Q[Celery / Redis 24h Visibility]
@@ -295,7 +295,7 @@ docker compose up -d --no-build --force-recreate --no-deps p2v-frontend p2v-api 
   - `test_runtime_settings_persistence.py`: 다중 `InfinitystackEndpoint` CRUD·기본 승격·삭제 보호, `qcow2_compression_enabled`/`staging_auto_cleanup_intermediates`/`windows_staging_smb_*` DB 영속화 및 SMB 비밀번호 AES-256-GCM 암호화·초기화 검증.
   - `test_windows_powershell_executor.py`: `WindowsPowerShellExecutor`의 `strict` vs 승인된 `poc_bypass` 정책, `Restricted`/`AllSigned`/GPO/AppLocker/WDAC `SOURCE_POWERSHELL_POLICY_BLOCKED` Non-Retryable 분류, `& $s` 제거 및 `-NoLogo -NoProfile -NonInteractive -File $s` 실행, 성공/실패 임시 `.b64`/`.ps1` 삭제, 종료 코드 전달, 한글 CP949/UTF-8 BOM, HTTP 5985 NTLM 암호화/HTTPS 5986, MicrosoftAccount/LocalAccount, VSS 회귀 테스트 검증.
   - `test_prd_v12_design_v11.py`, `test_p2v_platform.py`: RBAC, Idempotency, Outbox, Guest Adaptation(NIC 6종 포함), 소유권 충돌 해소 등.
-- **접근성 및 UI 표준 감사**: `python3 .agents/skills/krds-a11y-audit/scripts/check_krds.py frontend` → `ERRORS: 0`, SysMaster UI Standard v3.0 준수.
+- **접근성 및 UI 표준 감사**: `python3 .agents/skills/krds-a11y-audit/scripts/check_krds.py frontend` → `ERRORS: 0`, Infinitystack UI Standard v3.0 준수.
 
 ---
 문서 끝 — P2V Detailed Design v1.3

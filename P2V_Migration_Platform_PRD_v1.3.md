@@ -63,7 +63,7 @@
 
 ```mermaid
 flowchart LR
- UI[Vue 3 / SysMaster UI v3.0] --> API[FastAPI Control Plane]
+ UI[Vue 3 / Infinitystack UI v3.0] --> API[FastAPI Control Plane]
  API --> DB[(PostgreSQL)]
  API --> Q[Celery / Redis 24h Visibility]
  Q --> W[Python Worker / PID Lease]
@@ -225,7 +225,7 @@ stateDiagram-v2
 
 ## 11. UI 요구사항
 
-- **SysMaster SaaS Center UI Standard v3.0 & KRDS/KWCAG 2.2 (`ERRORS: 0`)** 준수(CSS 변수 기반 Blue/Orange/Dark 테마, 외부 CDN 미사용 폐쇄망 준수).
+- **Infinitystack UI Standard v3.0 & KRDS/KWCAG 2.2 (`ERRORS: 0`)** 준수(CSS 변수 기반 Blue/Orange/Dark 테마, 외부 CDN 미사용 폐쇄망 준수).
 - Dashboard 카드 제목 `"Infinitystack 리소스"` 통일 및 실제 `/var/lib/p2v/staging` 사용량 표시.
 - 모든 주요 테이블(Sources, Plans, Jobs, Agents/Executions, Adaptation Reports, Scripts, Users)에 **최근 시간 내림차순 기본 정렬** 및 클릭 정렬 제공.
 - Migration Plan 생성/수정 모달에서 **동적 Infinitystack 리소스 선택**, **전환 방식(`Direct 1-Pass` / `2-Stage`) 선택**, **Windows 원본 선택 시 `Windows VirtIO 이미지` 입력란(세로 배치 + 기본값 `registry.suse.com/suse/vmdp/vmdp:2.5.5`)** 제공.

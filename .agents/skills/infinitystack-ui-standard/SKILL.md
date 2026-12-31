@@ -1,16 +1,16 @@
 ---
-name: sysmaster-ui-standard
+name: infinitystack-ui-standard
 description: >-
   Use this skill when designing, styling, or updating glidestack frontend screens
-  according to the SysMaster SaaS Center UI Standard v3.0 (2024.05.31) covering
+  according to the Infinitystack UI Standard v3.0 (2024.05.31) covering
   Blue/Orange/Black CSS theme variables, Noto Sans CJK KR + Roboto font scale,
   Header/Side Type layouts, Pop-ups, straight-line Tables, Inputs/Selects/Buttons,
   Tabs, Progress, Steps, and 5-column/Expandable Cards.
 ---
 
-# SysMaster SaaS Center UI 표준 스킬 (Version 3.0 _ 20240531)
+# Infinitystack UI 표준 스킬 (Version 3.0 _ 20240531)
 
-**정보통신기획평가원(IITP) / ICTWORKS.COM / INFRANICS**의 *SysMaster SaaS Center 서비스 포털 UI 표준 정의서 v3.0 (2024.05.31)*을 `glidestack/frontend`에 일관되게 적용하기 위한 스킬이다.
+**정보통신기획평가원(IITP) / ICTWORKS.COM / BGROUND**의 *Infinitystack 서비스 포털 UI 표준 정의서 v3.0 (2024.05.31)*을 `glidestack/frontend`에 일관되게 적용하기 위한 스킬이다.
 
 ## 스타일시트 및 참고 문서
 - 표준 CSS 구현 파일: `frontend/src/styles/ui-standard.css` (`frontend/src/style.css`에서 자동 `@import`)

@@ -1,6 +1,6 @@
-# SysMaster SaaS Center UI 표준 v3.0 — 레이아웃 및 컴포넌트 규격
+# Infinitystack UI 표준 v3.0 — 레이아웃 및 컴포넌트 규격
 
-기준 문서: **SysMaster SaaS Center Version 3.0 _ 20240531 (Sections 1-2 ~ 7-3)**
+기준 문서: **Infinitystack Version 3.0 _ 20240531 (Sections 1-2 ~ 7-3)**
 
 ## 1. 폰트 및 스케일 (Section 1-2, 1-3)
 - **기본 폰트**: `Noto Sans CJK KR` (폐쇄망 로컬 폴백 포함 `var(--ui-font-sans)`)

@@ -1,13 +1,13 @@
 <template>
   <LoginView v-if="!authState.isAuthenticated" @logged-in="onLoggedIn" />
   <div v-else class="layout" :class="{ 'is-collapsed': sidebarCollapsed }">
-    <!-- Sidebar Navigation (SysMaster UI Standard v3.0 Side Type) -->
+    <!-- Sidebar Navigation (Infinitystack UI Standard v3.0 Side Type) -->
     <aside class="sidebar" aria-label="주 메뉴">
       <div class="brand">
         <BrandLogo
           variant="sidebar"
           :collapsed="sidebarCollapsed"
-          subtitle="P2V Migration • Infinitystack v1.8.2"
+          subtitle="P2V Migration • Infinitystack"
         />
       </div>
       <nav class="nav-list" aria-label="포털 기능 내비게이션">
@@ -33,12 +33,6 @@
           >{{ tab.badge }}</span>
         </button>
       </nav>
-      <div v-if="!sidebarCollapsed" class="sidebar-meta">
-        <div>Spec: <strong>PRD v1.2 / Design v1.1</strong></div>
-        <div>Control Plane: <strong>FastAPI</strong></div>
-        <div>Adaptation: <strong>Guest Adaptation Engine</strong></div>
-        <div>Engine: <strong>{{ settingsData.rust_engine_enabled ? 'Rust gRPC v1' : 'Go Agent + Hash-Delta' }}</strong></div>
-      </div>
       <div class="sidebar-toggle-row">
         <button
           type="button"
@@ -4262,25 +4256,25 @@ const settingsForm = ref({
 })
 
 const navTabs = computed(() => [
-  { id: 'dashboard', icon: 'dashboard', label: 'Dashboard', title: '전체 마이그레이션 현황 대시보드', subtitle: '실시간 복제 처리량, IOPS, Staging Storage, Snapshot COW, Go Agent/CBT 및 Harvester 상태', badge: null },
-  { id: 'sources', icon: 'sources', label: 'Source Servers', title: '원본 물리 서버 등록 및 관리', subtitle: 'Linux (SSH/Agent) 및 Windows (WinRM/Agent) 원본 서버 등록, Credential 암호화 관리', badge: sources.value.length, badgeClass: 'badge-info' },
-  { id: 'agents', icon: 'agents', label: 'Agents & CBT', title: 'Go Native Source Agent 및 다중 백엔드 CBT 관리', subtitle: 'Linux(dm-era/thin_delta/blksnap) · Windows(CBT Filter/VSS Diff) 자동 감지, 원격 배포 및 gRPC 스트리밍', badge: dashboard.value.agent_summary?.online_agents ?? null, badgeClass: 'badge-success' },
-  { id: 'discovery', icon: 'discovery', label: 'Discovery', title: 'OS·하드웨어 및 내부 디스크 Discovery', subtitle: 'BIOS/UEFI, MBR/GPT, WWN/Serial/UUID 식별 및 외부 SAN 자동 제외', badge: null },
-  { id: 'precheck', icon: 'precheck', label: 'Precheck', title: '호환성 및 복제 가능 여부 사전 검증', subtitle: 'Snapshot 여유 공간, BitLocker 제한, Firmware 보존 및 증분 복제 지원 여부 판정', badge: null },
-  { id: 'wizard', icon: 'wizard', label: 'Migration Wizard', title: '마이그레이션 계획 생성 (Migration Plan)', subtitle: '대상 Harvester VM 설정, StorageClass, Hash-Delta/CBT 정책, 버전·Spec Hash 및 Idempotency-Key 적용', badge: plans.value.length, badgeClass: 'badge-info' },
-  { id: 'protection-groups', icon: 'wizard', label: 'Protection Groups', title: '보호그룹 (Wave) 및 일괄 Plan 생성', subtitle: '매핑 프로파일 기반 대량 Plan 일괄 생성, Tier 순서(DB→WAS→WEB) · 동시성 제한 순차 실행 및 모의 VM 일괄 정리', badge: null },
-  { id: 'jobs', icon: 'jobs', label: 'Migration Jobs', title: 'Migration Job 실행 및 Checkpoint 관리', subtitle: '16단계 파이프라인, Guest Adaptation(test/final), Pause/Resume/Retry/Cancel 및 구조화 로그', badge: jobs.value.length, badgeClass: 'badge-purple' },
-  { id: 'image-migration', icon: 'images', label: 'Image Migration', title: '이미지 파일 마이그레이션 (VHDX · VMDK · OVA)', subtitle: 'VHDX · VMDK · OVA 업로드/Staging → QCOW2 변환 → Infinitystack 이미지 등록 및 VM 자동 생성', badge: null },
-  { id: 'adaptation', icon: 'adaptation', label: 'Adaptation Report', title: 'Guest Adaptation Engine 보고서 (FR-101~104)', subtitle: '원본 세대 불변 보장, Linux initramfs/GRUB · Windows DISM/BCD 적응 규칙 및 변경 Manifest 조회', badge: dashboard.value.adaptation_summary?.total || null, badgeClass: 'badge-purple' },
-  { id: 'images', icon: 'images', label: 'Disk Images', title: 'QCOW2 디스크 이미지 변환 및 등록', subtitle: '안정된 Snapshot 전용 qemu-img 변환·비교(compare), Test/Final 이미지 분리 및 Harvester URL Import', badge: diskImages.value.length, badgeClass: 'badge-success' },
-  { id: 'vms', icon: 'vms', label: 'Target VMs', title: '대상 가상머신 (Infinitystack Harvester)', subtitle: 'KubeVirt/Harvester VirtualMachine 프로비저닝, StorageClass, VirtIO 및 격리 네트워크 검증', badge: targetVms.value.length, badgeClass: 'badge-success' },
-  { id: 'cutover', icon: 'cutover', label: 'Cutover & Rollback', title: '최종 Cutover 전환 승인 및 Rollback', subtitle: 'Plan Hash 승인, 최종 재적응·Import, 원본 Fence 및 운영 쓰기 경계 기반 Rollback 데이터 분기 보호', badge: dashboard.value.cutover_pending_count || null, badgeClass: 'badge-warn' },
-  { id: 'validation', icon: 'validation', label: 'Validation', title: '부팅 및 데이터 무결성 검증', subtitle: '블록 Checksum, 파티션 테이블, VirtIO 드라이버, OS 부팅 및 서비스 검증', badge: validations.value.length, badgeClass: 'badge-info' },
-  { id: 'compatibility', icon: 'compatibility', label: 'Compatibility Matrix', title: 'OS 인증 매트릭스 및 Cluster Capability Profile', subtitle: 'P0/P1/P2 후보 OS별 8개 인증 차원, EOL 보안 격리 정책 및 Infinitystack v1.8.2 CRD/StorageClass 계약', badge: null },
-  { id: 'audit', icon: 'audit', label: 'Audit & Outbox', title: '감사 로그 및 Transactional Outbox', subtitle: 'RBAC 권한 통제 이력, Secret 마스킹 및 Outbox 이벤트 발행 추적', badge: null },
-  { id: 'scripts', icon: 'scripts', label: 'Automation Scripts', title: '자동화 스크립트 관리 (Discovery / Precheck / Migration)', subtitle: '환경별 Linux SSH / Windows WinRM / qemu-img 실행 스크립트 조회·커스터마이징 및 기본값 복원', badge: null },
-  { id: 'settings', icon: 'settings', label: 'Settings', title: '시스템 및 엔진 설정', subtitle: 'Worker, Staging Storage, Infinitystack v1.8.2 API, SoD 정책 및 Rust gRPC Engine 설정', badge: null },
-  { id: 'users', icon: 'users', label: 'User Accounts', title: '사용자 계정 및 RBAC 권한 관리', subtitle: '사용자 계정 생성·역할 부여(Cutover Approver 포함)·잠금/비활성화·비밀번호 변경 (KRDS 표준 UI)', badge: null },
+  { id: 'dashboard', icon: 'dashboard', label: '대시보드', title: '전체 마이그레이션 현황 대시보드', subtitle: '실시간 복제 처리량, IOPS, Staging Storage, Snapshot COW, Go Agent/CBT 및 Harvester 상태', badge: null },
+  { id: 'sources', icon: 'sources', label: '원본 서버 관리', title: '원본 물리 서버 등록 및 관리', subtitle: 'Linux (SSH/Agent) 및 Windows (WinRM/Agent) 원본 서버 등록, Credential 암호화 관리', badge: sources.value.length, badgeClass: 'badge-info' },
+  { id: 'agents', icon: 'agents', label: '에이전트 · CBT', title: 'Go Native Source Agent 및 다중 백엔드 CBT 관리', subtitle: 'Linux(dm-era/thin_delta/blksnap) · Windows(CBT Filter/VSS Diff) 자동 감지, 원격 배포 및 gRPC 스트리밍', badge: dashboard.value.agent_summary?.online_agents ?? null, badgeClass: 'badge-success' },
+  { id: 'discovery', icon: 'discovery', label: '인벤토리 탐색', title: 'OS·하드웨어 및 내부 디스크 Discovery', subtitle: 'BIOS/UEFI, MBR/GPT, WWN/Serial/UUID 식별 및 외부 SAN 자동 제외', badge: null },
+  { id: 'precheck', icon: 'precheck', label: '사전 점검', title: '호환성 및 복제 가능 여부 사전 검증', subtitle: 'Snapshot 여유 공간, BitLocker 제한, Firmware 보존 및 증분 복제 지원 여부 판정', badge: null },
+  { id: 'wizard', icon: 'wizard', label: '마이그레이션 계획', title: '마이그레이션 계획 생성 (Migration Plan)', subtitle: '대상 Harvester VM 설정, StorageClass, Hash-Delta/CBT 정책, 버전·Spec Hash 및 Idempotency-Key 적용', badge: plans.value.length, badgeClass: 'badge-info' },
+  { id: 'protection-groups', icon: 'wizard', label: '보호그룹 관리', title: '보호그룹 (Wave) 및 일괄 Plan 생성', subtitle: '매핑 프로파일 기반 대량 Plan 일괄 생성, Tier 순서(DB→WAS→WEB) · 동시성 제한 순차 실행 및 모의 VM 일괄 정리', badge: null },
+  { id: 'jobs', icon: 'jobs', label: '마이그레이션 작업', title: 'Migration Job 실행 및 Checkpoint 관리', subtitle: '16단계 파이프라인, Guest Adaptation(test/final), Pause/Resume/Retry/Cancel 및 구조화 로그', badge: jobs.value.length, badgeClass: 'badge-purple' },
+  { id: 'image-migration', icon: 'images', label: '이미지 마이그레이션', title: '이미지 파일 마이그레이션 (VHDX · VMDK · OVA)', subtitle: 'VHDX · VMDK · OVA 업로드/Staging → QCOW2 변환 → Infinitystack 이미지 등록 및 VM 자동 생성', badge: null },
+  { id: 'adaptation', icon: 'adaptation', label: '게스트 적응 보고서', title: 'Guest Adaptation Engine 보고서 (FR-101~104)', subtitle: '원본 세대 불변 보장, Linux initramfs/GRUB · Windows DISM/BCD 적응 규칙 및 변경 Manifest 조회', badge: dashboard.value.adaptation_summary?.total || null, badgeClass: 'badge-purple' },
+  { id: 'images', icon: 'images', label: '디스크 이미지', title: 'QCOW2 디스크 이미지 변환 및 등록', subtitle: '안정된 Snapshot 전용 qemu-img 변환·비교(compare), Test/Final 이미지 분리 및 Harvester URL Import', badge: diskImages.value.length, badgeClass: 'badge-success' },
+  { id: 'vms', icon: 'vms', label: '대상 가상머신', title: '대상 가상머신 (Infinitystack Harvester)', subtitle: 'KubeVirt/Harvester VirtualMachine 프로비저닝, StorageClass, VirtIO 및 격리 네트워크 검증', badge: targetVms.value.length, badgeClass: 'badge-success' },
+  { id: 'cutover', icon: 'cutover', label: '컷오버 · 롤백', title: '최종 Cutover 전환 승인 및 Rollback', subtitle: 'Plan Hash 승인, 최종 재적응·Import, 원본 Fence 및 운영 쓰기 경계 기반 Rollback 데이터 분기 보호', badge: dashboard.value.cutover_pending_count || null, badgeClass: 'badge-warn' },
+  { id: 'validation', icon: 'validation', label: '무결성 검증', title: '부팅 및 데이터 무결성 검증', subtitle: '블록 Checksum, 파티션 테이블, VirtIO 드라이버, OS 부팅 및 서비스 검증', badge: validations.value.length, badgeClass: 'badge-info' },
+  { id: 'compatibility', icon: 'compatibility', label: '호환성 매트릭스', title: 'OS 인증 매트릭스 및 Cluster Capability Profile', subtitle: 'P0/P1/P2 후보 OS별 8개 인증 차원, EOL 보안 격리 정책 및 Infinitystack CRD/StorageClass 계약', badge: null },
+  { id: 'audit', icon: 'audit', label: '감사 로그', title: '감사 로그 및 Transactional Outbox', subtitle: 'RBAC 권한 통제 이력, Secret 마스킹 및 Outbox 이벤트 발행 추적', badge: null },
+  { id: 'scripts', icon: 'scripts', label: '자동화 스크립트', title: '자동화 스크립트 관리 (Discovery / Precheck / Migration)', subtitle: '환경별 Linux SSH / Windows WinRM / qemu-img 실행 스크립트 조회·커스터마이징 및 기본값 복원', badge: null },
+  { id: 'settings', icon: 'settings', label: '시스템 설정', title: '시스템 및 엔진 설정', subtitle: 'Worker, Staging Storage, Infinitystack API, SoD 정책 및 Rust gRPC Engine 설정', badge: null },
+  { id: 'users', icon: 'users', label: '사용자 계정', title: '사용자 계정 및 RBAC 권한 관리', subtitle: '사용자 계정 생성·역할 부여(Cutover Approver 포함)·잠금/비활성화·비밀번호 변경 (KRDS 표준 UI)', badge: null },
 ])
 
 const MANUAL_TAB_META = {

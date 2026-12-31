@@ -6,7 +6,7 @@
     aria-hidden="true"
     focusable="false"
   >
-    <!-- Dashboard (4-square grid — SysMaster Side Type) -->
+    <!-- Dashboard (4-square grid — Infinitystack Side Type) -->
     <template v-if="name === 'dashboard'">
       <rect x="2.5" y="2.5" width="6.2" height="6.2" rx="1.2" />
       <rect x="11.3" y="2.5" width="6.2" height="6.2" rx="1.2" />

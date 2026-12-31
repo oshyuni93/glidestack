@@ -29,7 +29,7 @@ Any-to-Infinitystack 전략을 적용한다. P0(상용 P2V 핵심 기능) 구현
 
 ```mermaid
 flowchart LR
- UI[Vue 3 / SysMaster UI v3.0] --> API[FastAPI Control Plane]
+ UI[Vue 3 / Infinitystack UI v3.0] --> API[FastAPI Control Plane]
  API --> DB[(PostgreSQL)]
  DB --> O[Outbox Dispatcher]
  O --> Q[Celery / Redis 24h Visibility]
@@ -236,7 +236,7 @@ docker compose up -d --no-build --force-recreate --no-deps p2v-frontend p2v-api 
 ## 14. 검증 및 품질 게이트
 
 - **단위/통합 테스트**: `backend/tests/` 30+ 테스트 케이스(AES-256-GCM 암호화, Non-LVM `FS_FREEZE`, Windows Disk2vhd 자동 배포·병렬 GZip 전송·단일/멀티 디스크 부트 파티션 캡처, 다단계 실시간 진척율 콜백, Windows VirtIO 이미지 기본값/비활성/오버라이드, Direct 1-Pass / 2-Stage Cutover, `PATCH /sources/{id}`, 소유권 충돌 해소 등).
-- **접근성 및 UI 표준 감사**: `python3 .agents/skills/krds-a11y-audit/scripts/check_krds.py frontend` → `ERRORS: 0`, SysMaster UI Standard v3.0 준수.
+- **접근성 및 UI 표준 감사**: `python3 .agents/skills/krds-a11y-audit/scripts/check_krds.py frontend` → `ERRORS: 0`, Infinitystack UI Standard v3.0 준수.
 
 ---
 문서 끝 — P2V Detailed Design v1.2

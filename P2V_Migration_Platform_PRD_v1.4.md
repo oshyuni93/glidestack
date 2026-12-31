@@ -64,7 +64,7 @@
 
 ```mermaid
 flowchart LR
- UI[Vue 3 / SysMaster UI v3.0] --> API[FastAPI Control Plane]
+ UI[Vue 3 / Infinitystack UI v3.0] --> API[FastAPI Control Plane]
  API --> DB[(PostgreSQL)]
  API --> Q[Celery / Redis 24h Visibility]
  Q --> W[Python Worker / PID Lease]
@@ -231,7 +231,7 @@ stateDiagram-v2
 
 ## 11. UI 요구사항
 
-- **SysMaster SaaS Center UI Standard v3.0 & KRDS/KWCAG 2.2 (`ERRORS: 0`)** 준수(외부 CDN 미사용 폐쇄망 번들).
+- **Infinitystack UI Standard v3.0 & KRDS/KWCAG 2.2 (`ERRORS: 0`)** 준수(외부 CDN 미사용 폐쇄망 번들).
 - **Settings 화면 확장**:
   - **다중 Infinitystack API 관리 섹션**: 클러스터 추가·수정·삭제·기본 지정·클러스터별 Preflight 검증 UI.
   - **스테이징 용량 최적화 및 Windows SMB 공유 설정**: QCOW2 압축(`-c`), 중간 스테이징 자동 정리, Windows SMB UNC 경로·Worker 로컬 마운트 경로·SMB 계정/비밀번호(초기화 체크박스 포함) 상태 배지 및 편집 모달 제공.
