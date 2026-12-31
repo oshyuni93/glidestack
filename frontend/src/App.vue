@@ -313,6 +313,49 @@
             </div>
           </div>
 
+          <!-- Image File Migration Summary Card -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <span class="card-title">이미지 파일 마이그레이션 현황 (VHDX · VMDK · OVA · QCOW2)</span>
+                <div style="font-size: 0.78rem; color: var(--text-secondary); margin-top: 0.15rem;">
+                  전체 <strong class="ui-num">{{ dashboard.image_migration_summary?.total || 0 }}건</strong>
+                  • 진행 중 <strong class="ui-num" style="color: var(--default-color);">{{ dashboard.image_migration_summary?.running || 0 }}건</strong>
+                  • 완료 <strong class="ui-num" style="color: var(--success);">{{ dashboard.image_migration_summary?.completed || 0 }}건</strong>
+                  • 실패 <strong class="ui-num" style="color: var(--danger);">{{ dashboard.image_migration_summary?.failed || 0 }}건</strong>
+                  • 누적 이미지 용량 <strong class="ui-num">{{ formatBytes(dashboard.image_migration_summary?.total_source_bytes || 0) }}</strong>
+                </div>
+              </div>
+              <button type="button" class="btn btn-sm btn-secondary" @click="selectTab('image-migration')">이미지 마이그레이션 보기</button>
+            </div>
+            <table aria-label="최근 이미지 파일 마이그레이션 현황">
+              <caption class="sr-only">최근 이미지 파일 마이그레이션 작업 ID, 파일명, 포맷, 대상 VM, 단계, 진행률, 상태</caption>
+              <thead>
+                <tr>
+                  <th scope="col">작업 ID / 파일</th>
+                  <th scope="col">포맷 / 크기</th>
+                  <th scope="col">대상 VM</th>
+                  <th scope="col">현재 단계</th>
+                  <th scope="col">진행률</th>
+                  <th scope="col">상태</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="ij in (dashboard.image_migration_summary?.recent || [])" :key="ij.id">
+                  <td><code>{{ ij.id }}</code> · {{ ij.source_filename }}</td>
+                  <td><span class="badge badge-info">{{ (ij.source_format || '').toUpperCase() }}</span> {{ formatBytes(ij.source_size_bytes) }}</td>
+                  <td><code>{{ ij.vm_name }}</code></td>
+                  <td><code>{{ ij.current_stage }}</code></td>
+                  <td class="ui-num">{{ Number(ij.progress || 0).toFixed(1) }}%</td>
+                  <td><span class="badge" :class="stateBadgeClass(ij.state)">{{ ij.state }}</span></td>
+                </tr>
+                <tr v-if="!(dashboard.image_migration_summary?.recent || []).length">
+                  <td colspan="6" class="ui-empty-row">등록된 이미지 파일 마이그레이션 작업이 없습니다.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
           <div class="grid-2">
             <div class="card">
               <div class="card-header">
@@ -4264,7 +4307,7 @@ const navTabs = computed(() => [
   { id: 'wizard', icon: 'wizard', label: '마이그레이션 계획', title: '마이그레이션 계획 생성 (Migration Plan)', subtitle: '대상 Harvester VM 설정, StorageClass, Hash-Delta/CBT 정책, 버전·Spec Hash 및 Idempotency-Key 적용', badge: plans.value.length, badgeClass: 'badge-info' },
   { id: 'protection-groups', icon: 'wizard', label: '보호그룹 관리', title: '보호그룹 (Wave) 및 일괄 Plan 생성', subtitle: '매핑 프로파일 기반 대량 Plan 일괄 생성, Tier 순서(DB→WAS→WEB) · 동시성 제한 순차 실행 및 모의 VM 일괄 정리', badge: null },
   { id: 'jobs', icon: 'jobs', label: '마이그레이션 작업', title: 'Migration Job 실행 및 Checkpoint 관리', subtitle: '16단계 파이프라인, Guest Adaptation(test/final), Pause/Resume/Retry/Cancel 및 구조화 로그', badge: jobs.value.length, badgeClass: 'badge-purple' },
-  { id: 'image-migration', icon: 'images', label: '이미지 마이그레이션', title: '이미지 파일 마이그레이션 (VHDX · VMDK · OVA)', subtitle: 'VHDX · VMDK · OVA 업로드/Staging → QCOW2 변환 → Infinitystack 이미지 등록 및 VM 자동 생성', badge: null },
+  { id: 'image-migration', icon: 'images', label: '이미지 마이그레이션', title: '이미지 파일 마이그레이션 (VHDX · VMDK · OVA)', subtitle: 'VHDX · VMDK · OVA 업로드/Staging → QCOW2 변환 → Infinitystack 이미지 등록 및 VM 자동 생성', badge: dashboard.value.image_migration_summary?.total || null, badgeClass: 'badge-info' },
   { id: 'adaptation', icon: 'adaptation', label: '게스트 적응 보고서', title: 'Guest Adaptation Engine 보고서 (FR-101~104)', subtitle: '원본 세대 불변 보장, Linux initramfs/GRUB · Windows DISM/BCD 적응 규칙 및 변경 Manifest 조회', badge: dashboard.value.adaptation_summary?.total || null, badgeClass: 'badge-purple' },
   { id: 'images', icon: 'images', label: '디스크 이미지', title: 'QCOW2 디스크 이미지 변환 및 등록', subtitle: '안정된 Snapshot 전용 qemu-img 변환·비교(compare), Test/Final 이미지 분리 및 Harvester URL Import', badge: diskImages.value.length, badgeClass: 'badge-success' },
   { id: 'vms', icon: 'vms', label: '대상 가상머신', title: '대상 가상머신 (Infinitystack Harvester)', subtitle: 'KubeVirt/Harvester VirtualMachine 프로비저닝, StorageClass, VirtIO 및 격리 네트워크 검증', badge: targetVms.value.length, badgeClass: 'badge-success' },

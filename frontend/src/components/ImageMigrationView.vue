@@ -131,7 +131,7 @@
                 <div class="ui-action-icons">
                   <ActionIconButton
                     v-if="j.metrics?.validation_report?.length"
-                    icon="check"
+                    icon="verify"
                     variant="secondary"
                     tooltip="검증 리포트 (validation-report.json)"
                     :aria-label="`${j.vm_name} 검증 리포트 보기`"
@@ -139,7 +139,7 @@
                   />
                   <ActionIconButton
                     v-if="j.vm_manifest_yaml"
-                    icon="yaml"
+                    icon="code"
                     variant="secondary"
                     tooltip="VM Manifest 보기"
                     :aria-label="`${j.vm_name} Manifest 보기`"

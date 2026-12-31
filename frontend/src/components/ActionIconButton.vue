@@ -31,7 +31,7 @@
         </template>
 
         <!-- Read / Code or Manifest View (Document Code) -->
-        <template v-else-if="icon === 'code'">
+        <template v-else-if="icon === 'code' || icon === 'yaml'">
           <path d="M7 6.5 3.5 10 7 13.5" />
           <path d="M13 6.5 16.5 10 13 13.5" />
           <path d="m11.3 4.5-2.6 11" />
@@ -76,7 +76,7 @@
         </template>
 
         <!-- Re-validate / Verify (Check Circle) -->
-        <template v-else-if="icon === 'verify'">
+        <template v-else-if="icon === 'verify' || icon === 'check'">
           <circle cx="10" cy="10" r="7" />
           <path d="m7.2 10.1 2 2 3.8-4" />
         </template>

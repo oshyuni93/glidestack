@@ -324,6 +324,7 @@ def get_dashboard_metrics(
     outbox = db.query(OutboxEvent).all()
     agents = db.query(SourceAgent).filter(SourceAgent.status != "REVOKED").all()
     adaptations = db.query(AdaptationResult).all()
+    img_jobs = db.query(ImageMigrationJob).all()
 
     running_states = {
         JobState.RUNNING.value,
@@ -435,6 +436,28 @@ def get_dashboard_metrics(
             "warning": sum(1 for a in adaptations if a.status == "WARNING"),
             "test_stage": sum(1 for a in adaptations if a.stage == "test"),
             "final_stage": sum(1 for a in adaptations if a.stage == "final"),
+        },
+        "image_migration_summary": {
+            "total": len(img_jobs),
+            "running": sum(1 for ij in img_jobs if ij.state in ("RUNNING", "QUEUED")),
+            "completed": sum(1 for ij in img_jobs if ij.state == "COMPLETED"),
+            "failed": sum(1 for ij in img_jobs if ij.state == "FAILED"),
+            "total_source_bytes": sum(int(ij.source_size_bytes or 0) for ij in img_jobs),
+            "recent": [
+                {
+                    "id": ij.id,
+                    "name": ij.name,
+                    "source_filename": ij.source_filename,
+                    "source_format": ij.source_format,
+                    "source_size_bytes": int(ij.source_size_bytes or 0),
+                    "vm_name": ij.vm_name,
+                    "state": ij.state,
+                    "current_stage": ij.current_stage,
+                    "progress": float(ij.progress or 0.0),
+                    "updated_at": ij.updated_at,
+                }
+                for ij in sorted(img_jobs, key=lambda x: x.updated_at or "", reverse=True)[:5]
+            ],
         },
     }
 
